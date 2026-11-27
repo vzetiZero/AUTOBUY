@@ -227,6 +227,9 @@ class RunOptions:
         self.mode: str = (payload.get("mode") or "auto").strip()
         # Bỏ qua nếu tài khoản đang có task chạy (mặc định bật)
         self.skip_running: bool = bool(payload.get("skip_running", True))
+        # Bỏ qua tài khoản có proxy đã biết bị Yodobashi chặn (mặc định bật).
+        # Không áp dụng cho dry-run: dry-run không mua nên vẫn cho kiểm tra.
+        self.skip_blocked_proxy: bool = bool(payload.get("skip_blocked_proxy", True))
         self.source: str = (payload.get("source") or "tasks").strip()
 
     def apply_mode(self) -> None:
@@ -251,6 +254,7 @@ class RunOptions:
             "login_now": self.login_now,
             "clear_cart": self.clear_cart,
             "mode": self.mode,
+            "skip_blocked_proxy": self.skip_blocked_proxy,
             "source": self.source,
         }
 

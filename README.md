@@ -95,9 +95,10 @@ Chi tiết kiến trúc, truy vết từng nút và checklist kiểm tra: **[ROA
 $env:PYTHONIOENCODING='utf-8'; .venv\Scripts\python.exe tests\run_all.py
 ```
 
-96 check: hợp đồng API (validate, 400/404/409, DPAPI che dữ liệu, backup/restore, logs,
+107 check: hợp đồng API (validate, 400/404/409, DPAPI che dữ liệu, backup/restore, logs,
 runs/events) và luồng MVP (task dry-run → lịch sử, hold, clear-cart, proxy 2 mức
-`test` / `test-site`). Mỗi file tự bật backend trên cổng riêng với DB tạm, không đụng `data/`.
+`test` / `test-site`, chặn acc có proxy bị Yodobashi chặn, dọn proxy hỏng).
+Mỗi file tự bật backend trên cổng riêng với DB tạm, không đụng `data/`.
 
 ## Bảo mật
 

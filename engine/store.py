@@ -307,6 +307,18 @@ class Store:
         self.db.exec("DELETE FROM proxies WHERE account_id = ?", (account_id,))
         return True
 
+    def delete_blocked_proxies(self) -> list[str]:
+        """Xoá proxy đã test và bị site chặn (site_ok = 0).
+
+        Proxy chưa test (site_ok IS NULL) được giữ lại — chưa test không có
+        nghĩa là hỏng. Chỉ xoá cái đã có bằng chứng bị chặn.
+        """
+        rows = self.db.rows("SELECT account_id FROM proxies WHERE site_ok = 0")
+        ids = [r["account_id"] for r in rows]
+        if ids:
+            self.db.exec("DELETE FROM proxies WHERE site_ok = 0")
+        return ids
+
     def proxy_secret(self, account_id: str) -> dict[str, Any] | None:
         row = self.db.row("SELECT * FROM proxies WHERE account_id = ?", (account_id,))
         if not row:

@@ -87,6 +87,73 @@ try:
     purl = build_requests_proxies({"host": "h", "port": 1, "username": "a@b", "password": "p:x"})["https"]
     chk("proxy auth được URL-encode", "a%40b" in purl and "p%3Ax" in purl, purl)
 
+    # ---- proxy bị Yodobashi chặn phải chặn trước khi chạy (đốt thời gian mở Chrome)
+    import sqlite3
+
+    def mark_site_blocked(account_id):
+        """Đánh dấu proxy đã test và bị chặn, đúng như test-site ghi vào DB."""
+        con = sqlite3.connect(str(Path(tmp) / "yodobashi.db"), timeout=10)
+        con.execute("UPDATE proxies SET site_ok = 0, site_status = 403 WHERE account_id = ?", (account_id,))
+        con.commit()
+        con.close()
+
+    sys.path.insert(0, ROOT)
+    from engine.hub import LogBuffer, RunOptions, TaskRegistry
+    from engine.services.task_service import TaskService
+
+    # Stub Store: chỉ cần proxy_for để kiểm tra quyết định chặn, không mở DB thật
+    class _ProxyStore:
+        def __init__(self, site):
+            self._site = site
+
+        def proxy_for(self, account_id):
+            return {"label": "x", "test": {"ok": True}, "site": self._site}
+
+        def account(self, account_id):
+            return {"id": account_id, "name": account_id}
+
+    svc = TaskService(_ProxyStore({"ok": False, "status": 403}), TaskRegistry(), LogBuffer())
+    real = RunOptions({"account_ids": ["a"], "product_url": "https://x", "dry_run": False})
+    real.apply_mode()
+    why = svc._blocked_proxy_reason("a", real)
+    chk("proxy bị chặn -> có lý do chặn", "Yodobashi" in why and "403" in why, why)
+
+    dry = RunOptions({"account_ids": ["a"], "product_url": "https://x", "dry_run": True})
+    dry.apply_mode()
+    chk("dry-run vẫn cho chạy", svc._blocked_proxy_reason("a", dry) == "", "phải rỗng")
+
+    off = RunOptions({"account_ids": ["a"], "product_url": "https://x", "skip_blocked_proxy": False})
+    off.apply_mode()
+    chk("tắt skip_blocked_proxy -> không chặn", svc._blocked_proxy_reason("a", off) == "")
+
+    untested = TaskService(_ProxyStore({"ok": None, "status": None}), TaskRegistry(), LogBuffer())
+    chk("proxy chưa test -> chỉ cảnh báo", untested._blocked_proxy_reason("a", real) == ""
+        and "chưa test" in untested._untested_proxy_note("a", real))
+
+    # start thật (không dry-run) qua API phải bị 409 kèm hướng dẫn
+    mark_site_blocked(a1["id"])
+    r = requests.post(base + "/api/tasks/start", json={
+        "account_ids": [a1["id"]], "product_url": "https://example.invalid/x", "dry_run": False
+    })
+    d = J(r)
+    chk("start acc proxy bị chặn -> 409", r.status_code == 409, r.status_code)
+    chk("409 nói rõ bị Yodobashi chặn", "Yodobashi" in str(d.get("detail", "")), d)
+    chk("409 dùng tên tài khoản, không phải id", "acc1" in str(d.get("detail", "")), d)
+
+    # ---- proxy chưa test thì không bị dọn
+    requests.put(base + f"/api/proxies/{a2['id']}", json={"proxy": "5.5.5.5:80:u:p"})
+    pr = J(requests.post(base + "/api/proxies/prune-blocked"))
+    chk("prune-blocked xoá đúng 1 proxy bị chặn", pr.get("removed") == 1, pr)
+    rows = J(requests.get(base + "/api/proxies"))
+    by_id = {x["account_id"]: x for x in rows}
+    chk("proxy bị chặn đã bị xoá", not by_id[a1["id"]]["has_proxy"], by_id[a1["id"]])
+    chk("proxy chưa test được giữ lại", by_id[a2["id"]]["has_proxy"], by_id[a2["id"]])
+
+    # ---- bulk thiếu proxy phải báo số acc bị bỏ trống thay vì im lặng
+    requests.delete(base + f"/api/proxies/{a2['id']}")
+    bulk2 = J(requests.post(base + "/api/proxies/bulk", json={"text": "7.7.7.7:1:u:p", "target": "all", "mode": "each"}))
+    chk("bulk báo số acc thiếu proxy", bulk2.get("applied") == 1 and bulk2.get("missing") == 1, bulk2)
+
     # ---- tasks: start, pause, resume, stop
     t = J(requests.post(base + "/api/tasks/start", json={
         "account_ids": [a1["id"]], "product_url": "https://example.invalid/x",

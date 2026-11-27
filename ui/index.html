@@ -314,6 +314,7 @@
           <button class="btn" id="px-file">Tải file proxy…</button>
           <button class="btn" id="px-bulk-test">Gán &amp; test kết nối</button>
           <button class="btn" id="px-bulk-site">Gán &amp; test Yodobashi</button>
+          <button class="btn ghost" id="px-prune">Dọn proxy bị chặn</button>
           <span class="muted" id="px-bulk-status">0 proxy trong danh sách</span>
           <input type="file" id="px-file-input" accept=".txt,.csv,.json,text/plain" hidden />
         </div>
@@ -402,7 +403,7 @@
 </div>
 
 <!-- ============ modal dùng chung ============ -->
-<div class="modal-mask" id="modal">
+<div class="modal-mask" id="modal-mask">
   <div class="modal">
     <div class="modal-head"><span id="modal-title">—</span><button class="x" id="modal-x">✕</button></div>
     <div class="modal-body" id="modal-body"></div>

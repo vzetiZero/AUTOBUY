@@ -72,27 +72,78 @@ class TaskService:
 
         started: list[dict[str, Any]] = []
         skipped: list[dict[str, str]] = []
+        warnings: list[dict[str, str]] = []
         for account_id in options.account_ids:
+            acc = self.store.account(account_id) or {}
+            label = acc.get("name") or account_id
+            blocked = self._blocked_proxy_reason(account_id, options)
+            if blocked:
+                skipped.append({"account_id": account_id, "account": label, "reason": blocked})
+                self._log(f"proxy-{account_id}", "warn", f"Bỏ qua {label}: {blocked}")
+                continue
+            untested = self._untested_proxy_note(account_id, options)
+            if untested:
+                warnings.append({"account_id": account_id, "account": label, "reason": untested})
             try:
                 task_id = self.start_one(account_id, options)
             except Conflict as exc:
-                skipped.append({"account_id": account_id, "reason": exc.message})
+                skipped.append({"account_id": account_id, "account": label, "reason": exc.message})
                 continue
             started.append({"account_id": account_id, "task_id": task_id})
 
         if not started and skipped:
-            raise Conflict("; ".join(f"{s['account_id']}: {s['reason']}" for s in skipped))
+            detail = "; ".join(f"{s.get('account') or s['account_id']}: {s['reason']}" for s in skipped)
+            if any("Yodobashi" in s["reason"] for s in skipped):
+                detail += " — bật Dry-run nếu chỉ muốn kiểm tra trước."
+            raise Conflict(detail)
         return {
             "ok": True,
             "status": "running",
             "ids": [s["task_id"] for s in started],
             "tasks": started,
             "skipped": skipped,
+            "warnings": warnings,
         }
+
+    def _blocked_proxy_reason(self, account_id: str, options: RunOptions) -> str:
+        """Lý do không nên chạy, dựa trên kết quả test Yodobashi đã lưu.
+
+        Proxy "sống" vẫn có thể bị site chặn (`Access Denied`) và mọi bước sau
+        sẽ hỏng, nên chặn trước thay vì đốt thời gian mở Chrome.
+        """
+        if not options.skip_blocked_proxy or options.dry_run:
+            return ""
+        proxy = self.store.proxy_for(account_id)
+        if not proxy:
+            return ""
+        site = proxy.get("site") or {}
+        if site.get("ok") is False:
+            status = site.get("status")
+            code = f" ({status})" if status else ""
+            return f"Proxy bị Yodobashi chặn{code} — Test Yodobashi lại hoặc đổi proxy"
+        test = proxy.get("test") or {}
+        if test.get("ok") is False:
+            return "Proxy không kết nối được — test lại ở tab Proxy"
+        return ""
+
+    def _untested_proxy_note(self, account_id: str, options: RunOptions) -> str:
+        """Cảnh báo (không chặn) khi proxy chưa từng được test với site."""
+        if not options.skip_blocked_proxy or options.dry_run:
+            return ""
+        proxy = self.store.proxy_for(account_id)
+        if not proxy:
+            return ""
+        site = proxy.get("site") or {}
+        if site.get("ok") is None:
+            return "Proxy chưa test Yodobashi — nên chạy Test Yodobashi trước"
+        return ""
 
     def start_one(self, account_id: str, options: RunOptions) -> str:
         if not self.store.account(account_id):
             raise NotFound(f"Không có tài khoản {account_id}.")
+        blocked = self._blocked_proxy_reason(account_id, options)
+        if blocked:
+            raise Conflict(blocked)
         if options.skip_running and self.registry.active_for(account_id):
             raise Conflict("Tài khoản đang có task chạy.")
         # Nếu acc đang treo phiên thì nhường Chrome cho task thật (1 profile = 1 cửa sổ)

@@ -208,6 +208,10 @@ def _proxy_router(c: Container) -> APIRouter:
         except ServiceError as exc:
             raise _http(exc) from exc
 
+    @r.post("/prune-blocked")
+    def prune_blocked_proxies() -> dict[str, Any]:
+        return c.proxies.prune_blocked()
+
     @r.post("/distribute")
     def distribute_proxies(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:

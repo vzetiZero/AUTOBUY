@@ -112,6 +112,7 @@ chỉ có `try/except ServiceError → _http(exc)`.
 | `#px-bulk-apply` | `POST /api/proxies/bulk` | `ProxyService.bulk` (each/rotate/reuse) | `proxies`, `events` |
 | `#px-bulk-test` | bulk + `test-all` | như trên | `proxies.test_*` |
 | `#px-bulk-site` | bulk + `test-site` | như trên | `proxies.site_*` |
+| **`#px-prune`** | **`POST /api/proxies/prune-blocked`** | **`ProxyService.prune_blocked`** (chỉ xoá `site_ok = 0`) | **`proxies`, `events`** |
 | `#px-file`, `#px-file-input` | — (đọc `.txt/.csv/.json` phía client) | `parse_lines` / `_parse_json` | — |
 
 ### Tab Tên profile (`#panel-profile`)
@@ -147,7 +148,8 @@ chỉ có `try/except ServiceError → _http(exc)`.
 
 1. `#btn-start` → `POST /api/tasks/start` (account_ids, product_url, options…).
 2. `TaskService.start` lọc tài khoản hợp lệ, áp `RunOptions.apply_mode()` (Monitor mode →
-   `dry_run`/`auto_confirm`), chặn acc đang chạy (`skip_running`).
+   `dry_run`/`auto_confirm`), chặn acc đang chạy (`skip_running`) và acc có proxy đã test
+   bị site chặn (`skip_blocked_proxy`; dry-run luôn được phép).
 3. Tạo `Task` trong `TaskRegistry`, chạy thread → `yodobashi.run_purchase`.
 4. `run_purchase`: `browser.build_driver` (proxy qua relay) → đăng nhập → kiểm tra
    giá/tồn → thêm giỏ → `_verify_cart_total` → `_advance_checkout` → xác nhận.
@@ -174,6 +176,8 @@ Trạng thái ghi vào `runs`: `done` · `stopped` · `error`, kèm `step`:
 - **`requests(auth=...)` không phải auth proxy** ⇒ phải nhúng `user:pass` vào URL proxy
   (`build_requests_proxies`).
 - **Test proxy 2 mức**: `test` (proxy sống?) ≠ `test-site` (mở được yodobashi.com?).
+- **`test-site` là nguồn quyết định**: `site_ok = false` ⇒ `TaskService` bỏ qua acc đó khi
+  chạy thật; `site_ok IS NULL` (chưa test) chỉ cảnh báo, không chặn.
 
 ---
 
@@ -181,12 +185,19 @@ Trạng thái ghi vào `runs`: `done` · `stopped` · `error`, kèm `step`:
 
 | # | Việc | Ghi chú |
 |---|---|---|
-| 1 | Chạy `test-site` cho toàn bộ danh sách proxy, chỉ giữ proxy `site_ok = true` | Yodobashi chặn IP datacenter: proxy sống vẫn có thể 403 |
-| 2 | Khi `#btn-start` mà acc có proxy `site_ok = false` → cảnh báo trước khi chạy | tránh đốt thời gian vào proxy chắc chắn hỏng |
-| 3 | Tự chọn proxy theo `site_ok` khi gán hàng loạt (`mode=each` chỉ lấy proxy đã pass) | giảm can thiệp tay |
-| 4 | Kiểm thử thật một lượt mua (dry-run → thật) với proxy đã pass | cần tài khoản thật |
-| 5 | Dọn `data/` trước khi phát hành: xoá account/proxy test | `px01…px10`, `acc1`, `acc2` |
-| 6 | Commit + push bằng `push.bat` | bắt buộc theo quy tắc dự án |
+| 1 | Kiểm thử thật một lượt mua (dry-run → thật) với proxy đã pass `site_ok` | cần tài khoản thật |
+| 2 | (tuỳ chọn) chỉ gán proxy đã pass khi hàng loạt | hiện `bulk` gán đúng thứ tự dòng; `#px-prune` xoá cái đã chứng minh bị chặn |
+| 3 | Commit + push bằng `push.bat` | bắt buộc theo quy tắc dự án |
+
+Đã xong ở lượt này (trước đây là việc #1–#3):
+
+- **Chặn trước khi chạy**: `TaskService.start` bỏ qua tài khoản có proxy `site_ok = false`
+  (409 kèm tên tài khoản + mã lỗi) — không còn đốt thời gian mở Chrome cho proxy chắc chắn hỏng.
+  Dry-run vẫn được phép; tắt bằng `skip_blocked_proxy: false`.
+- **Cảnh báo mềm**: proxy chưa từng test site → trả `warnings[]`, UI hiện toast vàng, task vẫn chạy.
+- **Dọn proxy bị chặn**: `#px-prune` → `POST /api/proxies/prune-blocked`, chỉ xoá `site_ok = 0`,
+  giữ nguyên proxy chưa test.
+- **Bulk báo thiếu**: `missing`/`missing_ids` thay vì im lặng bỏ qua các acc không có proxy.
 
 ---
 
@@ -197,7 +208,7 @@ Trạng thái ghi vào `runs`: `done` · `stopped` · `error`, kèm `step`:
 node --check ui\app.js
 .venv\Scripts\python.exe -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('engine').rglob('*.py')]"
 
-# 2. kiểm thử hồi quy (96 check, tự bật backend riêng + DB tạm)
+# 2. kiểm thử hồi quy (107 check, tự bật backend riêng + DB tạm)
 $env:PYTHONIOENCODING='utf-8'; .venv\Scripts\python.exe tests\run_all.py
 
 # 3. backend sống (thủ công)
@@ -214,6 +225,8 @@ Checklist thủ công mỗi lần sửa UI:
 - [ ] Mọi `id` trong `index.html` có handler trong `app.js`.
 - [ ] Thêm/sửa/xoá tài khoản → bảng Account và picker Tasks cùng cập nhật.
 - [ ] Proxy: dán danh sách → đếm đúng → gán → `Test kết nối` → `Test Yodobashi` ra khác nhau.
+- [ ] Acc có proxy bị chặn → `Bắt đầu` phải báo 409 tên tài khoản, không tạo task; bật Dry-run thì chạy được.
+- [ ] `Dọn proxy bị chặn` chỉ xoá dòng đỏ, giữ dòng "Chưa test".
 - [ ] Task dry-run: start → stop → có dòng trong Lịch sử chạy với `step`.
 - [ ] Settings: lưu, tải lại app vẫn giữ; `#s-count-*` khớp `/api/db/stats`.
 
@@ -229,3 +242,5 @@ Những điều **luôn đúng**, nếu vi phạm là bug kiến trúc:
 4. Một tài khoản = một profile Chrome = một cửa sổ; `active_for(acc)` chặn chạy trùng.
 5. Task `hold-*` và `cart-*` không xuất hiện trong bảng task mua.
 6. Mọi thay đổi schema phải thêm vào `MIGRATIONS` trong `engine/db.py` và tăng `SCHEMA_VERSION`.
+7. `site_ok = false` là **bằng chứng** proxy hỏng với site ⇒ không bao giờ chạy thật qua nó.
+   `site_ok IS NULL` chỉ là "chưa biết" ⇒ cảnh báo, không chặn.

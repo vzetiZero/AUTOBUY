@@ -126,6 +126,13 @@ function modal({ title, fields = [], html = "", okText = "Lưu", onOk }) {
   if (first) setTimeout(() => first.focus(), 30);
 }
 const closeModal = () => $("#modal-mask").classList.remove("show");
+$("#modal-x").onclick = closeModal;
+$("#modal-mask").addEventListener("click", (e) => {
+  if (e.target.id === "modal-mask") closeModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeModal();
+});
 
 // ------------------------------------------------------------------ tabs
 function setTab(name) {
@@ -272,7 +279,8 @@ $("#btn-start").onclick = async () => {
     const r = await api("/api/tasks/start", { method: "POST", body: payload });
     const n = (r.ids || []).length;
     const skipped = (r.skipped || []).length;
-    toast(`Đã tạo ${n} task${skipped ? ` · bỏ qua ${skipped}` : ""}.`, "ok");
+    toast(`Đã tạo ${n} task${skipped ? ` · bỏ qua ${skipped}` : ""}.`, skipped ? "warn" : "ok");
+    (r.warnings || []).forEach((w) => toast(`${w.account || w.account_id}: ${w.reason}`, "warn"));
     state.logTask = null;
     await refreshTasks();
   } catch (e) { toast(e.message, "err"); }
@@ -717,7 +725,9 @@ async function applyBulkProxies(mode = "none") {
   if (target === "selected" && !body.account_ids.length) return toast("Chọn một tài khoản trong bảng trước.", "warn");
   try {
     const r = await api("/api/proxies/bulk", { method: "POST", body });
-    toast(`Đã gán ${r.applied}/${r.targets} proxy${r.unused ? ` · ${r.unused} dòng dư` : ""}`, "ok");
+    const extra = [r.missing ? `${r.missing} acc thiếu proxy` : "", r.unused ? `${r.unused} dòng dư` : ""]
+      .filter(Boolean).join(" · ");
+    toast(`Đã gán ${r.applied}/${r.targets} proxy${extra ? ` · ${extra}` : ""}`, "ok");
     await loadProxies();
     if (mode !== "none" && r.applied) {
       const site = mode === "site";
@@ -738,6 +748,17 @@ async function applyBulkProxies(mode = "none") {
 $("#px-bulk-apply").onclick = () => applyBulkProxies("none");
 $("#px-bulk-test").onclick = () => applyBulkProxies("connect");
 $("#px-bulk-site").onclick = () => applyBulkProxies("site");
+
+$("#px-prune").onclick = async () => {
+  const blocked = state.proxies.filter((p) => p.has_proxy && p.site && p.site.ok === false);
+  if (!blocked.length) return toast("Không có proxy nào đã test và bị chặn.", "");
+  if (!confirm(`Xoá proxy của ${blocked.length} tài khoản đã bị Yodobashi chặn?\n\n${blocked.map((p) => p.account.split(" · ")[0]).join(", ")}`)) return;
+  try {
+    const r = await api("/api/proxies/prune-blocked", { method: "POST", body: {} });
+    toast(`Đã xoá proxy của ${r.removed} tài khoản.`, "ok");
+    await loadProxies();
+  } catch (e) { toast(e.message, "err"); }
+};
 
 // ------------------------------------------------------------------ PROFILE
 async function loadProfiles() {
@@ -1241,6 +1262,8 @@ Engine chạy cục bộ trên máy này; dữ liệu nhạy cảm (mật khẩu
 <li><b>Test kết nối</b> chỉ cho biết proxy có sống (đổi được IP).</li>
 <li><b>Test Yodobashi</b> mở thử yodobashi.com bằng Chrome thật qua proxy — cột <b>Yodobashi</b> hiện <span style="color:#4ade80">Mở được</span> hoặc <span style="color:#f87171">Bị chặn (403)</span>.</li>
 <li><b>Quan trọng:</b> proxy sống vẫn có thể bị Yodobashi chặn (IP datacenter). Chỉ những proxy <b>Mở được</b> mới nên dùng để mua.</li>
+<li><b>Bắt đầu</b> sẽ tự bỏ qua tài khoản có proxy đã test và bị chặn, kèm lý do. Bật <b>Dry-run</b> nếu chỉ muốn kiểm tra. Proxy <i>chưa test</i> chỉ hiện cảnh báo vàng, vẫn chạy.</li>
+<li><b>Dọn proxy bị chặn</b> xoá proxy của các tài khoản đã chắc chắn bị chặn; proxy chưa test được giữ nguyên.</li>
 <li>Lưu ý: SOCKS có mật khẩu không dùng được vì Chrome không hỗ trợ. Proxy HTTP có mật khẩu đi qua relay nội bộ nên vẫn chạy được.</li>
 </ul>
 

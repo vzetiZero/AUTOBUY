@@ -127,6 +127,16 @@ class ProxyService:
         removed = self.store.delete_proxy(account_id)
         return {"ok": True, "removed": removed, "account_id": account_id}
 
+    def prune_blocked(self) -> dict[str, Any]:
+        """Xoá mọi proxy đã test và bị Yodobashi chặn (site_ok = 0).
+
+        Chỉ xoá cái có bằng chứng bị chặn; proxy chưa test được giữ lại.
+        """
+        ids = self.store.delete_blocked_proxies()
+        if ids:
+            self.store.log_event("proxy.prune_blocked", {"account_ids": ids, "count": len(ids)})
+        return {"ok": True, "removed": len(ids), "account_ids": ids}
+
     def bulk(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Gán danh sách proxy cho nhiều tài khoản theo thứ tự.
 
@@ -153,6 +163,7 @@ class ProxyService:
 
         applied = 0
         skipped: list[str] = []
+        missing: list[str] = []
         for idx, account_id in enumerate(ids):
             if clear:
                 self.store.delete_proxy(account_id)
@@ -162,7 +173,8 @@ class ProxyService:
                 candidate = proxies[0]
             else:
                 if idx >= len(proxies):
-                    break
+                    missing.append(account_id)
+                    continue
                 candidate = proxies[idx]
             try:
                 self.store.set_proxy(account_id, candidate)
@@ -180,6 +192,8 @@ class ProxyService:
             "targets": len(ids),
             "applied": applied,
             "unused": unused,
+            "missing": len(missing),
+            "missing_ids": missing,
             "errors": skipped,
         }
 
