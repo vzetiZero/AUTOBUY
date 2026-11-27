@@ -6,7 +6,7 @@ import shutil
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..browser import build_driver, save_shot
 from ..db import DATA_DIR
@@ -16,6 +16,15 @@ from ..store import Store
 LOG_DIR = DATA_DIR / "logs"
 SHOT_DIR = DATA_DIR / "shots"
 BACKUP_DIR = DATA_DIR / "backups"
+PROFILE_DIR = DATA_DIR / "chrome_profiles"
+
+
+def _rm_profile(account_id: str) -> None:
+    """Dọn profile Chrome tạm sau khi dò/kiểm tra xong."""
+    try:
+        shutil.rmtree(PROFILE_DIR / account_id, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class SystemService:
@@ -186,9 +195,12 @@ class SystemService:
         """Mở Chrome thật để kiểm tra trang / dò selector."""
         url = (url or "https://www.yodobashi.com/").strip()
         proxy = self.store.proxy_secret(account_id) if account_id else None
+        # Profile tạm cho lần dò — không để rác lại trong data/chrome_profiles
+        probe_id = f"discover-{int(time.time())}"
         try:
-            driver = build_driver(account_id or "discover", proxy=proxy, headless=False)
+            driver = build_driver(probe_id, proxy=proxy, headless=False)
         except Exception as exc:  # noqa: BLE001
+            _rm_profile(probe_id)
             raise ServiceError(f"Không mở được Chrome: {exc}") from exc
         try:
             driver.get(url)
@@ -207,6 +219,7 @@ class SystemService:
                 driver.quit()
             except Exception:  # noqa: BLE001
                 pass
+            _rm_profile(probe_id)
 
     # ---------------------------------------------------------------- maintenance
     def cleanup(self, days: int = 14) -> dict[str, Any]:

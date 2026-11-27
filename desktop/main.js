@@ -112,6 +112,18 @@ function createWindow() {
     },
   });
 
+  // Tắt cache HTTP/disk để sửa ui/*.js là thấy ngay, không phải xoá
+  // %APPDATA%\auto-buy mỗi lần. Nếu vẫn còn bản cũ: chạy với --clear-cache.
+  if (process.argv.includes("--clear-cache")) {
+    try {
+      win.webContents.session.clearCache();
+      win.webContents.session.clearStorageData({ storages: ["cachestorage", "shadercache"] });
+    } catch {
+      /* ignore */
+    }
+  }
+  win.webContents.session.setCacheSize?.(0);
+
   win.once("ready-to-show", () => win.show());
   win.loadFile(path.join(ROOT, "ui", "index.html"));
 

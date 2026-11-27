@@ -123,7 +123,6 @@ class PurchaseRunner:
             headless=bool(self.settings.get("headless")),
             log=lambda m: self.log("info", m),
         )
-        self._proxy_ext = None
 
         if self.opts.clear_cart:
             self._clear_cart()

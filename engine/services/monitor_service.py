@@ -1,7 +1,6 @@
 """Nghiệp vụ monitor Discord: cấu hình, vòng đời, hàng đợi link, tự tạo task."""
 from __future__ import annotations
 
-import json
 import threading
 import time
 from typing import Any
