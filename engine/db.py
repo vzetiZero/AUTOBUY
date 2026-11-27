@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS proxies (
     test_ip    TEXT NOT NULL DEFAULT '',
     test_ms    INTEGER,
     test_at    TEXT NOT NULL DEFAULT '',
+    site_ok    INTEGER,
+    site_status INTEGER,
+    site_at    TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 );
 
@@ -69,11 +72,47 @@ CREATE TABLE IF NOT EXISTS kv (
     PRIMARY KEY (scope, key)
 );
 
+-- Lịch sử từng lượt chạy (giữ sau khi task rời registry trong RAM)
+CREATE TABLE IF NOT EXISTS runs (
+    id           TEXT PRIMARY KEY,
+    account_id   TEXT NOT NULL DEFAULT '',
+    account_name TEXT NOT NULL DEFAULT '',
+    product_url  TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'queued',
+    step         TEXT NOT NULL DEFAULT '',
+    result       TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT 'tasks',
+    options      TEXT NOT NULL DEFAULT '',
+    started_at   TEXT NOT NULL DEFAULT '',
+    ended_at     TEXT NOT NULL DEFAULT '',
+    elapsed      INTEGER NOT NULL DEFAULT 0
+);
+
+-- Sự kiện rời rạc (link bắt được, lỗi, webhook...) để tra cứu về sau
+CREATE TABLE IF NOT EXISTS events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind    TEXT NOT NULL DEFAULT '',
+    ref     TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '',
+    at      TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);
 CREATE INDEX IF NOT EXISTS idx_accounts_name  ON accounts(name);
+CREATE INDEX IF NOT EXISTS idx_runs_started   ON runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_runs_account   ON runs(account_id);
+CREATE INDEX IF NOT EXISTS idx_events_kind    ON events(kind, at);
 """
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "4"
+
+# Cột thêm sau khi schema đã phát hành — SQLite không tự ALTER, phải chạy tay.
+MIGRATIONS: list[tuple[str, str, str]] = [
+    # (bảng, cột, kiểu)
+    ("proxies", "site_ok", "INTEGER"),
+    ("proxies", "site_status", "INTEGER"),
+    ("proxies", "site_at", "TEXT NOT NULL DEFAULT ''"),
+]
 
 
 class Database:
@@ -90,8 +129,17 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(SCHEMA)
+            self._migrate()
             self.set_meta("schema_version", SCHEMA_VERSION)
             self.conn.commit()
+
+    # ---------- nâng cấp ----------
+    def _migrate(self) -> None:
+        """Thêm cột mới vào DB đã có dữ liệu (idempotent)."""
+        for table, column, decl in MIGRATIONS:
+            existing = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     # ---------- truy vấn ----------
     def rows(self, sql: str, args: Sequence[Any] = ()) -> list[sqlite3.Row]:
@@ -140,3 +188,4 @@ def new_id() -> str:
     import uuid
 
     return uuid.uuid4().hex[:8]
+

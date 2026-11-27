@@ -99,9 +99,6 @@ class PurchaseRunner:
                 except Exception:
                     pass
                 self.driver = None
-            if self.proxy:
-                ext = getattr(self, "_proxy_ext", None)
-                browser.cleanup_proxy_ext(ext)
         return self.result
 
     def _run(self) -> None:
@@ -230,11 +227,14 @@ class PurchaseRunner:
         el = ui.find(self.driver, self.selectors["product"]["title"], timeout=0.5)
         if el is not None:
             title = el.text.strip()[:120]
+        self.result["price"] = price
+        self.result["title"] = title
         self.log("info", f"Sản phẩm: {title or '(không đọc được tên)'} — giá {price:,} ¥")
 
-        if self.opts.max_price and price and price > self.opts.max_price:
+        limit = self.opts.max_price or 0
+        if limit and price and price > limit:
             self.result["status"] = "price_skip"
-            self.log("warn", f"Giá {price:,} ¥ vượt mức {self.opts.max_price:,} ¥ — bỏ qua.")
+            self.log("warn", f"Giá {price:,} ¥ vượt mức {limit:,} ¥ — bỏ qua.")
             return
 
         # chọn số lượng nếu là select
@@ -246,7 +246,10 @@ class PurchaseRunner:
                 try:
                     Select(qty_selects[0]).select_by_visible_text(str(self.opts.quantity))
                 except Exception:
-                    pass
+                    try:
+                        Select(qty_selects[0]).select_by_index(min(self.opts.quantity - 1, len(Select(qty_selects[0]).options) - 1))
+                    except Exception:
+                        self.log("warn", f"Không chọn được số lượng {self.opts.quantity}.")
 
         self.log("info", "Bấm カートに入れる...")
         if not ui.click(self.driver, self.selectors["product"]["add_to_cart"], timeout=12.0):
@@ -254,6 +257,7 @@ class PurchaseRunner:
             self.log("error", "Không bấm được nút thêm vào giỏ (kiểm tra selector trong selectors.json).")
             return
         time.sleep(1.2)
+        self.log("ok", "Đã thêm vào giỏ.")
 
         if self.opts.dry_run:
             self.result["status"] = "dry_run"
@@ -261,8 +265,13 @@ class PurchaseRunner:
             return
 
         self._goto(self.selectors["cart_url"], "trang giỏ")
+        self._verify_cart_total()
+
+        # Điểm dừng an toàn: người dùng có thể bấm Tạm dừng trước khi đặt hàng
         if self.should_pause:
             self.should_pause()
+        self._check_stop()
+
         self.log("info", "Tiến hành 購入手続きへ...")
         if not ui.click(self.driver, self.selectors["cart"]["proceed"], timeout=12.0):
             self.result["status"] = "checkout_failed"
@@ -271,6 +280,23 @@ class PurchaseRunner:
 
         self._fill_card()
         self._advance_checkout()
+
+    def _verify_cart_total(self) -> None:
+        """Đọc tổng tiền trong giỏ và so với giới hạn `max_total`."""
+        assert self.driver
+        if not self.opts.max_total:
+            return
+        el = ui.find(self.driver, self.selectors["cart"].get("total", []), timeout=2.0)
+        if el is None:
+            self.log("warn", "Không đọc được tổng tiền trong giỏ — bỏ qua kiểm tra max_total.")
+            return
+        total = ui.parse_price(el.text)
+        self.result["cart_total"] = total
+        if total > self.opts.max_total:
+            self.result["status"] = "price_skip"
+            self.log("warn", f"Tổng giỏ {total:,} ¥ vượt mức {self.opts.max_total:,} ¥ — không thanh toán.")
+            raise Stopped("Tổng tiền vượt giới hạn")
+        self.log("info", f"Tổng giỏ: {total:,} ¥ (giới hạn {self.opts.max_total:,} ¥).")
 
     def _fill_card(self) -> None:
         assert self.driver
@@ -289,20 +315,20 @@ class PurchaseRunner:
         assert self.driver
         wait_next = float(self.settings.get("wait_card_next") or 45)
         wait_3ds = float(self.settings.get("wait_3ds") or 180)
+        wait_done = float(self.settings.get("wait_checkout") or 45)
 
         for step in range(3):
             self._check_stop()
-            clicked = ui.click(self.driver, self.selectors["checkout"]["next"], timeout=6.0)
-            if clicked:
+            if self._is_done():
+                break
+            if ui.click(self.driver, self.selectors["checkout"]["next"], timeout=6.0):
                 self.log("info", f"Bấm 次へ進む (bước {step + 1}).")
                 time.sleep(1.2)
-            if any(ui.find(self.driver, self.selectors["checkout"]["3ds_frame"], timeout=0.3) or []):
-                self.log("warn", f"3-D Secure xuất hiện — chờ tối đa {wait_3ds:.0f}s.")
-                if ui.wait_any_text(self.driver, ["ご注文完了"], timeout=wait_3ds):
+            if self._has_3ds():
+                self.log("warn", f"3-D Secure xuất hiện — nhập OTP trong cửa sổ Chrome (chờ tối đa {wait_3ds:.0f}s).")
+                if ui.wait_any_text(self.driver, self.selectors["checkout"]["done"], timeout=wait_3ds):
                     break
-            if "order/complete" in (self.driver.current_url or "") or ui.find(
-                self.driver, self.selectors["checkout"]["done"], timeout=0.5
-            ):
+            if self._is_done():
                 break
             time.sleep(min(2.0, max(0.5, wait_next / 20)))
 
@@ -313,18 +339,42 @@ class PurchaseRunner:
         if not self.opts.auto_confirm:
             self.result["status"] = "awaiting_confirm"
             self.log("warn", "Đã tới bước xác nhận. Chưa bấm 注文を確定する (tự bấm đang TẮT).")
+            self.log("info", f"Chờ bạn tự xác nhận trong Chrome (tối đa {wait_done:.0f}s)...")
+            if ui.wait_any_text(self.driver, self.selectors["checkout"]["done"], timeout=wait_done):
+                self.result["status"] = "ordered"
+                self.result["order_no"] = self._order_number()
+                self.log("ok", f"Đã xác nhận thủ công. Mã đơn: {self.result['order_no'] or '(không đọc được)'}")
+            else:
+                self.log("warn", "Chưa thấy xác nhận — kiểm tra cửa sổ Chrome.")
             return
 
         self.log("info", "Bấm 注文を確定する...")
-        ui.click(self.driver, self.selectors["checkout"]["confirm"], timeout=15.0)
-        found = ui.wait_any_text(self.driver, self.selectors["checkout"]["done"], timeout=float(self.settings.get("wait_checkout") or 45))
+        if not ui.click(self.driver, self.selectors["checkout"]["confirm"], timeout=15.0):
+            self.result["status"] = "confirm_failed"
+            self.log("error", "Không bấm được nút xác nhận đơn (kiểm tra selector checkout.confirm).")
+            return
+
+        found = ui.wait_any_text(self.driver, self.selectors["checkout"]["done"], timeout=wait_done)
         if found:
             self.result["status"] = "ordered"
             self.result["order_no"] = self._order_number()
             self.log("ok", f"Đặt hàng thành công. Mã đơn: {self.result['order_no'] or '(không đọc được)'}")
+            shot = browser.save_shot(self.driver, f"ordered-{self.result['order_no'] or 'order'}")
+            if shot:
+                self.log("info", f"Ảnh xác nhận: {shot}")
         else:
             self.result["status"] = "unverified"
             self.log("warn", "Đã bấm xác nhận nhưng chưa thấy thông báo hoàn tất.")
+
+    def _is_done(self) -> bool:
+        assert self.driver
+        if "order/complete" in (self.driver.current_url or ""):
+            return True
+        return ui.find(self.driver, self.selectors["checkout"]["done"], timeout=0.5) is not None
+
+    def _has_3ds(self) -> bool:
+        assert self.driver
+        return ui.find(self.driver, self.selectors["checkout"]["3ds_frame"], timeout=0.3) is not None
 
     def _order_number(self) -> str:
         import re
@@ -332,6 +382,37 @@ class PurchaseRunner:
         text = ui.page_text(self.driver) if self.driver else ""
         m = re.search(r"(?:注文番号|ご注文番号)\s*[:：]?\s*([A-Za-z0-9\-]+)", text)
         return m.group(1) if m else ""
+
+
+def run_clear_cart(store: Store, account_id: str, log: Log, stop: Check) -> dict[str, Any]:
+    """Mở Chrome, đăng nhập và dọn sạch giỏ (dùng cho nút "Xoá giỏ")."""
+    acc = store.account_secret(account_id)
+    proxy = store.proxy_secret(account_id)
+    settings = store.settings_raw()
+    runner = PurchaseRunner.__new__(PurchaseRunner)
+    runner.store, runner.account_id, runner.account = store, account_id, acc
+    runner.proxy, runner.settings = proxy, settings
+    runner.selectors = ui.load_selectors()
+    runner.log = log
+    runner.should_stop = stop
+    runner.result = {"status": "pending", "order_no": "", "note": ""}
+    log("info", f"[CLEAR-CART] Mở Chrome cho {acc.get('email', '')}.")
+    driver = browser.build_driver(
+        account_id, proxy=proxy, headless=bool(settings.get("headless")), log=lambda m: log("info", m)
+    )
+    try:
+        runner.driver = driver
+        if not runner._is_logged_in():
+            runner._login()
+        runner._clear_cart()
+        runner.result["status"] = "cart_cleared"
+        return runner.result
+    finally:
+        runner.driver = None
+        try:
+            driver.quit()
+        except Exception:
+            pass
 
 
 def run_keepalive(store: Store, account_id: str, log: Log, stop: Check) -> None:
@@ -354,13 +435,22 @@ def run_keepalive(store: Store, account_id: str, log: Log, stop: Check) -> None:
         ui.type_text(driver, runner.selectors["login"]["password"], acc.get("password", ""))
         ui.click(driver, runner.selectors["login"]["submit"])
         time.sleep(3.0)
-        log("ok", "Đã gửi đăng nhập (keepalive).")
+        if ui.find(driver, runner.selectors["login"]["error"], timeout=0.5) is not None:
+            log("warn", "Keepalive: đăng nhập có thể thất bại — kiểm tra cửa sổ Chrome.")
+        else:
+            log("ok", "Đã đăng nhập, giữ phiên sẵn sàng.")
+        waited = 0
         while not stop():
-            time.sleep(60)
-            try:
-                driver.refresh()
-            except Exception:
-                log("warn", "Keepalive: trang không phản hồi, thử lại sau.")
+            time.sleep(5)
+            waited += 5
+            if waited >= 300:  # refresh mỗi 5 phút cho phiên không bị hết hạn
+                waited = 0
+                try:
+                    driver.refresh()
+                    log("info", "Keepalive: đã làm mới trang.")
+                except Exception:
+                    log("warn", "Keepalive: trang không phản hồi, thử lại sau.")
+        log("info", "Keepalive: đã bỏ treo.")
     finally:
         try:
             driver.quit()

@@ -213,6 +213,18 @@ table.log-grid tbody td { font-family: Consolas, "Cascadia Mono", monospace; fon
 .note.tight { margin-top: 2px; }
 .muted { color: var(--text-faint); }
 
+/* Hàng đợi link monitor */
+.queue-list { display: flex; flex-direction: column; gap: 4px; max-height: 170px; overflow-y: auto; }
+.queue-row { display: flex; gap: 8px; align-items: center; background: #191c21; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; font-size: 11.5px; cursor: pointer; }
+.queue-row:hover { border-color: var(--accent); }
+.queue-row .t { color: var(--text-faint); flex: 0 0 62px; font-variant-numeric: tabular-nums; }
+.queue-row .u { flex: 1 1 auto; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-row .ch { color: var(--text-faint); flex: 0 0 auto; }
+
+/* Trạng thái proxy theo site: xanh = mở được, đỏ = bị chặn */
+.cell-good { color: #4ade80; }
+.cell-bad { color: #f87171; font-weight: 600; }
+
 /* ---------------- settings ---------------- */
 .settings-card { max-width: 700px; }
 .kv { display: flex; gap: 10px; font-size: 12px; margin: 3px 0; }

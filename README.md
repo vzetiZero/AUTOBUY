@@ -16,7 +16,7 @@ AUTO BUY — app desktop tự động hoá mua hàng trên yodobashi.com.
 | Nhật ký | Log realtime từng task/lần chạy, tìm & lọc theo mức, sao chép / lưu file |
 | Monitor | Nghe kênh Discord (user token), lọc từ khoá, bắt link Yodobashi mới → tự tạo task |
 | Account | Thêm/sửa/xoá tài khoản, bật/tắt, gán profile & proxy |
-| Proxy | Proxy riêng từng tài khoản (http/socks), nhập danh sách hàng loạt hoặc tải file .txt/.csv/.json, test IP + độ trễ |
+| Proxy | Proxy riêng từng tài khoản (http/socks), nhập danh sách hàng loạt hoặc tải file .txt/.csv/.json, test IP + độ trễ, **test riêng với yodobashi.com** (phát hiện proxy bị site chặn) |
 | Tên profile | Hồ sơ tên in trên thẻ + CVV (mã hoá DPAPI) |
 | Settings | Webhook Discord, timeout, chu kỳ monitor, chờ 3-D Secure, chạy ẩn Chrome |
 | Hướng dẫn | Hướng dẫn sử dụng trong app |
@@ -52,14 +52,19 @@ start.bat                          # giải phóng cổng, bật API rồi mở 
 
 ```
 engine/
-  api.py               REST API (FastAPI)
+  api.py               lắp ráp FastAPI (không nghiệp vụ)
+  container.py         composition root: Store + 7 service + Monitor
+  errors.py            ServiceError mang HTTP status
+  controllers/         HTTP router theo từng nhóm (accounts, proxies, tasks…)
+  services/            nghiệp vụ: account, proxy, profile, settings, task, monitor, system
   yodobashi.py         luồng mua: login → giỏ → thanh toán → xác nhận
-  browser.py           tạo Chrome riêng cho từng tài khoản + proxy auth
+  browser.py           tạo Chrome riêng cho từng tài khoản + probe_site()
+  proxy_relay.py       relay 127.0.0.1 để Chrome dùng proxy có user/pass
   discord_monitor.py   gateway Discord, lọc link
   ui_actions.py        trợ giúp Selenium (selector dự phòng, chờ, click)
   selectors.json       selector site — sửa khi Yodobashi đổi giao diện
-  db.py                lớp SQLite (WAL, ghi nguyên tử)
-  store.py             kho dữ liệu accounts/proxies/profiles/settings
+  db.py                lớp SQLite (WAL, ghi nguyên tử, migration)
+  store.py             kho dữ liệu accounts/proxies/profiles/settings/runs/events
   dpapi.py             mã hoá/che dữ liệu nhạy cảm
   hub.py               log buffer + task registry
 tools/
@@ -77,8 +82,22 @@ server.py              chạy riêng backend
 start.py               launcher (dùng bởi start.bat)
 install.bat            cài đặt môi trường
 start.bat              chạy ứng dụng
+tests/                 kiểm thử hồi quy (tự bật backend riêng, DB tạm)
+ROADMAP.md             bản đồ MVC: tab → endpoint → service → bảng
 data/                  yodobashi.db, chrome_profiles/, shots/, logs/, backups/ (không commit)
 ```
+
+Chi tiết kiến trúc, truy vết từng nút và checklist kiểm tra: **[ROADMAP.md](ROADMAP.md)**.
+
+## Kiểm thử
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'; .venv\Scripts\python.exe tests\run_all.py
+```
+
+96 check: hợp đồng API (validate, 400/404/409, DPAPI che dữ liệu, backup/restore, logs,
+runs/events) và luồng MVP (task dry-run → lịch sử, hold, clear-cart, proxy 2 mức
+`test` / `test-site`). Mỗi file tự bật backend trên cổng riêng với DB tạm, không đụng `data/`.
 
 ## Bảo mật
 

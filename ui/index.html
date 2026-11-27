@@ -76,8 +76,11 @@
       <div class="actions">
         <button class="btn danger" id="btn-start">Bắt đầu</button>
         <button class="btn" id="btn-stopall">Dừng tất cả</button>
+        <button class="btn" id="btn-pausetask">Tạm dừng</button>
+        <button class="btn" id="btn-resumetask">Tiếp tục</button>
         <button class="btn" id="btn-precheck">Kiểm tra trước giờ mở bán</button>
         <button class="btn" id="btn-clearcart">Xoá giỏ</button>
+        <button class="btn ghost" id="btn-clearfinished">Dọn task xong</button>
       </div>
 
       <div class="group-title">Task</div>
@@ -89,6 +92,14 @@
           <tbody></tbody>
         </table>
         <div class="hint" id="task-hint">Bấm đúp một dòng để xem nhật ký đầy đủ của task</div>
+      </div>
+
+      <div class="group-title">Lịch sử chạy gần đây</div>
+      <div class="table-wrap" style="max-height:180px">
+        <table class="grid" id="hist-table">
+          <thead><tr><th style="width:16%">Account</th><th style="width:12%">Kết quả</th><th style="width:10%">Nguồn</th><th>URL</th><th style="width:16%">Bắt đầu</th></tr></thead>
+          <tbody></tbody>
+        </table>
       </div>
     </section>
 
@@ -158,9 +169,13 @@
           </div>
 
           <div class="card">
-            <div class="group-title inner">Kết nối Discord</div>
-            <button class="btn block" id="m-addchannel">+ Thêm kênh</button>
+            <div class="group-title inner">Kênh theo dõi</div>
+            <div class="row">
+              <button class="btn block" id="m-addchannel">+ Thêm kênh</button>
+              <button class="btn block ghost" id="m-fetchchannels">Dò kênh</button>
+            </div>
             <div id="m-channels" class="channels"></div>
+            <p class="note tight">Để trống danh sách kênh = theo dõi mọi kênh mà token đọc được.</p>
           </div>
 
           <div class="card">
@@ -218,6 +233,7 @@
               <input id="m-holdmax" type="number" min="1" value="3" />
             </div>
             <button class="btn block" id="m-holdstart">Đăng nhập &amp; treo ngay</button>
+            <button class="btn block ghost" id="m-holdstop">Bỏ treo tất cả</button>
             <p class="note" id="m-held">Chưa treo account nào (bấm Đăng nhập &amp; treo ngay)</p>
             <button class="btn danger block" id="m-save">Lưu cấu hình monitor</button>
           </div>
@@ -230,8 +246,14 @@
             <div class="row">
               <label class="chk"><input type="checkbox" id="m-sound" checked /> Âm thanh khi nổ</label>
               <span class="spacer"></span>
+              <button class="btn ghost" id="m-queueclear">Xoá hàng đợi</button>
               <button class="btn" id="m-clear">Xoá nhật ký</button>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="group-title inner">Hàng đợi link (bấm để đưa vào Tasks)</div>
+            <div id="m-queue" class="queue-list"></div>
           </div>
         </div>
       </div>
@@ -257,20 +279,21 @@
     <section class="panel" id="panel-proxy">
       <div class="table-wrap grow">
         <table class="grid" id="proxy-table">
-          <thead><tr><th style="width:280px">Account</th><th style="width:280px">Proxy</th><th style="width:150px">Kết quả test</th><th style="width:170px">IP</th><th style="width:110px">Độ trễ (ms)</th><th>Test lúc</th></tr></thead>
+          <thead><tr><th style="width:230px">Account</th><th style="width:230px">Proxy</th><th style="width:120px">Kết nối</th><th style="width:150px">IP ra</th><th style="width:95px">(ms)</th><th style="width:150px">Yodobashi</th><th>Test lúc</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
       <div class="actions bottom">
         <button class="btn danger" id="px-test1">Test đã chọn</button>
-        <button class="btn" id="px-testall">Test tất cả</button>
+        <button class="btn" id="px-testall">Test kết nối</button>
+        <button class="btn" id="px-sitetest">Test Yodobashi</button>
         <button class="btn" id="px-edit">Sửa proxy…</button>
         <button class="btn" id="px-del">Xoá proxy</button>
       </div>
 
       <div class="card">
         <div class="group-title inner">Nhập danh sách proxy</div>
-        <p class="note tight">Mỗi dòng một proxy. Định dạng: <code>host:port:user:pass</code> · <code>user:pass@host:port</code> · <code>http://host:port</code> · <code>socks5://host:port</code>. Dòng trống và dòng bắt đầu bằng <code>#</code> bị bỏ qua.</p>
+        <p class="note tight">Mỗi dòng một proxy. Định dạng: <code>host:port:user:pass</code> · <code>user:pass@host:port</code> · <code>http://host:port</code> · <code>socks5://host:port</code> · CSV <code>host,port,user,pass</code> · file JSON. Dòng trống và dòng bắt đầu bằng <code>#</code> bị bỏ qua.</p>
         <textarea id="px-bulk-text" rows="5" placeholder="1.2.3.4:8080:user:pass&#10;5.6.7.8:9000:user2:pass2"></textarea>
         <div class="row wrap">
           <label class="lbl">Gán cho:</label>
@@ -279,18 +302,24 @@
             <option value="selected">Tài khoản đã chọn trong bảng</option>
             <option value="all">Tất cả tài khoản</option>
           </select>
+          <select id="px-bulk-mode">
+            <option value="each">Chia lần lượt (1 proxy / 1 acc)</option>
+            <option value="rotate">Lặp vòng khi thiếu proxy</option>
+            <option value="reuse">Dùng chung proxy đầu tiên</option>
+          </select>
           <label class="chk"><input type="checkbox" id="px-bulk-clear" /> Xoá proxy cũ trước khi gán</label>
         </div>
         <div class="row wrap">
           <button class="btn danger" id="px-bulk-apply">Gán danh sách</button>
           <button class="btn" id="px-file">Tải file proxy…</button>
-          <button class="btn" id="px-bulk-test">Gán &amp; test tất cả</button>
+          <button class="btn" id="px-bulk-test">Gán &amp; test kết nối</button>
+          <button class="btn" id="px-bulk-site">Gán &amp; test Yodobashi</button>
           <span class="muted" id="px-bulk-status">0 proxy trong danh sách</span>
           <input type="file" id="px-file-input" accept=".txt,.csv,.json,text/plain" hidden />
         </div>
       </div>
 
-      <p class="note">SOCKS có mật khẩu không dùng được (Chrome không hỗ trợ).<br>Proxy lấy theo từng account; tài khoản không có proxy sẽ chạy bằng IP máy.</p>
+      <p class="note">SOCKS có mật khẩu không dùng được (Chrome không hỗ trợ).<br>Proxy lấy theo từng account; tài khoản không có proxy sẽ chạy bằng IP máy.<br><b>Test kết nối</b> chỉ cho biết proxy sống. <b>Test Yodobashi</b> mới cho biết proxy có mở được yodobashi.com hay bị chặn <code>Access Denied</code>.</p>
     </section>
 
     <!-- ================= PROFILE ================= -->
@@ -336,9 +365,24 @@
           <div class="card">
             <div class="group-title inner">Trạng thái engine</div>
             <div class="kv"><span>Backend:</span><b id="s-api">—</b></div>
-            <div class="kv"><span>Phiên bản:</span><b>1.0.0</b></div>
+            <div class="kv"><span>Phiên bản:</span><b id="s-version">—</b></div>
             <div class="kv"><span>Selenium:</span><b id="s-selenium">—</b></div>
-            <div class="kv"><span>Database:</span><b>SQLite</b></div>
+            <div class="kv"><span>Database:</span><b id="s-dbtype">SQLite</b></div>
+            <div class="kv"><span>Tài khoản:</span><b id="s-count-acc">0</b></div>
+            <div class="kv"><span>Lượt chạy:</span><b id="s-count-runs">0</b></div>
+          </div>
+
+          <div class="card">
+            <div class="group-title inner">Sao lưu &amp; bảo trì</div>
+            <div class="row wrap">
+              <button class="btn" id="s-backup">Sao lưu ngay</button>
+              <button class="btn ghost" id="s-openlogs">Thư mục log</button>
+            </div>
+            <div class="kv"><span>Bản sao lưu:</span><b id="s-backup-count">0</b></div>
+            <div class="row wrap">
+              <button class="btn ghost" id="s-cleanup">Dọn ảnh/log &gt; 14 ngày</button>
+            </div>
+            <p class="note tight">Dữ liệu nằm trong <code>data\yodobashi.db</code>; bản sao lưu trong <code>data\backups\</code>.</p>
           </div>
         </div>
       </div>

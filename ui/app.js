@@ -35,6 +35,27 @@ function toast(msg, kind = "") {
   setTimeout(() => t.remove(), 3600);
 }
 
+// Tiếng "bíp" ngắn khi bắt được link (Web Audio, không cần file âm thanh)
+let _audioCtx = null;
+function beep() {
+  try {
+    _audioCtx = _audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = _audioCtx.currentTime;
+    [880, 1180].forEach((freq, i) => {
+      const osc = _audioCtx.createOscillator();
+      const gain = _audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + i * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.18, t0 + i * 0.16 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.16 + 0.14);
+      osc.connect(gain).connect(_audioCtx.destination);
+      osc.start(t0 + i * 0.16);
+      osc.stop(t0 + i * 0.16 + 0.16);
+    });
+  } catch { /* trình duyệt chặn audio — bỏ qua */ }
+}
+
 const state = {
   tab: "tasks",
   accounts: [],
@@ -120,6 +141,7 @@ $$(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 async function loadAccounts() {
   state.accounts = await api("/api/accounts");
   renderAccountPicker();
+  if (!state._formRestored) { state._formRestored = true; restoreTaskForm(); }
   renderAccountsTable();
   renderMonitorAccounts();
 }
@@ -211,13 +233,46 @@ function taskPayload() {
 
 $("#f-url-clear").onclick = () => ($("#f-url").value = "");
 
+// Ghi nhớ form Tasks + tài khoản đã tick giữa các lần mở app
+const TASK_FORM_KEY = "ab.taskform.v1";
+function saveTaskForm(payload) {
+  try {
+    const picked = $$("#account-picker input[data-acc]").filter((c) => c.checked).map((c) => c.dataset.acc);
+    localStorage.setItem(TASK_FORM_KEY, JSON.stringify({ ...payload, account_ids: picked }));
+  } catch { /* ignore */ }
+}
+function restoreTaskForm() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(TASK_FORM_KEY) || "null"); } catch { saved = null; }
+  if (!saved) return;
+  const set = (sel, v) => { const n = $(sel); if (n && v != null) n.value = v; };
+  const chk = (sel, v) => { const n = $(sel); if (n && typeof v === "boolean") n.checked = v; };
+  set("#f-url", saved.product_url);
+  set("#f-qty", saved.quantity);
+  set("#f-maxprice", saved.max_price);
+  set("#f-maxtotal", saved.max_total);
+  set("#f-openat", saved.open_at_jst);
+  chk("#f-maxcart", saved.max_to_cart);
+  chk("#f-autoconfirm", saved.auto_confirm);
+  chk("#f-dryrun", saved.dry_run);
+  chk("#f-loginnow", saved.login_now);
+  chk("#f-clearcart", saved.clear_cart);
+  const picked = new Set(saved.account_ids || []);
+  $$("#account-picker input[data-acc]").forEach((c) => {
+    if (picked.size) c.checked = picked.has(c.dataset.acc);
+  });
+}
+
 $("#btn-start").onclick = async () => {
   const payload = taskPayload();
   if (!payload.account_ids.length) return toast("Chưa tick tài khoản nào.", "warn");
   if (!payload.product_url) return toast("Chưa nhập URL sản phẩm.", "warn");
+  saveTaskForm(payload);
   try {
     const r = await api("/api/tasks/start", { method: "POST", body: payload });
-    toast(`Đã tạo ${r.ids.length} task.`, "ok");
+    const n = (r.ids || []).length;
+    const skipped = (r.skipped || []).length;
+    toast(`Đã tạo ${n} task${skipped ? ` · bỏ qua ${skipped}` : ""}.`, "ok");
     state.logTask = null;
     await refreshTasks();
   } catch (e) { toast(e.message, "err"); }
@@ -231,13 +286,47 @@ $("#btn-stopall").onclick = async () => {
   } catch (e) { toast(e.message, "err"); }
 };
 
+$("#btn-pausetask").onclick = async () => {
+  const id = state.selected.task;
+  if (!id) return toast("Chọn một task trong bảng trước.", "warn");
+  try {
+    await api(`/api/tasks/${id}/pause`, { method: "POST" });
+    toast("Task sẽ dừng lại trước bước thanh toán.", "");
+    await refreshTasks();
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#btn-resumetask").onclick = async () => {
+  const id = state.selected.task;
+  if (!id) return toast("Chọn một task trong bảng trước.", "warn");
+  try {
+    await api(`/api/tasks/${id}/resume`, { method: "POST" });
+    toast("Đã tiếp tục task.", "ok");
+    await refreshTasks();
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#btn-clearfinished").onclick = async () => {
+  try {
+    const r = await api("/api/tasks/clear", { method: "POST" });
+    toast(`Đã dọn ${r.removed} task đã xong.`, "ok");
+    await refreshTasks();
+  } catch (e) { toast(e.message, "err"); }
+};
+
 $("#btn-precheck").onclick = async () => {
   const payload = taskPayload();
-  if (!payload.account_ids.length) return toast("Chưa tick tài khoản nào.", "warn");
-  toast("Đang mở Chrome kiểm tra...", "");
+  if (!payload.product_url) return toast("Chưa nhập URL sản phẩm.", "warn");
+  toast("Đang kiểm tra link…", "");
   try {
-    const r = await api("/api/discover", { method: "POST", body: { url: payload.product_url || "https://www.yodobashi.com/", account_id: payload.account_ids[0] } });
-    toast(`Đã mở: ${r.title || r.url}`, "ok");
+    const r = await api("/api/check-link", {
+      method: "POST",
+      body: { url: payload.product_url, account_id: payload.account_ids[0] || "" },
+    });
+    toast(
+      r.ok ? `Link OK ${r.status} · ${r.ms} ms — ${r.title || r.url}` : `Link lỗi: ${r.error || "HTTP " + r.status}`,
+      r.ok ? "ok" : "err"
+    );
   } catch (e) { toast(e.message, "err"); }
 };
 
@@ -245,11 +334,9 @@ $("#btn-clearcart").onclick = async () => {
   const payload = taskPayload();
   if (!payload.account_ids.length) return toast("Chưa tick tài khoản nào.", "warn");
   try {
-    await api("/api/tasks/start", {
-      method: "POST",
-      body: { ...payload, product_url: payload.product_url || "https://www.yodobashi.com/", dry_run: true, clear_cart: true },
-    });
-    toast("Đã tạo task dọn giỏ (dry-run).", "ok");
+    const r = await api("/api/tasks/clear-cart", { method: "POST", body: { account_ids: payload.account_ids } });
+    toast(`Đã mở Chrome dọn giỏ cho ${r.count} tài khoản.`, "ok");
+    await refreshTasks();
   } catch (e) { toast(e.message, "err"); }
 };
 
@@ -273,7 +360,7 @@ async function refreshTasks() {
       tr.innerHTML = `
         <td>${esc(t.account)}</td>
         <td><span class="dot ${dotCls}"></span> ${esc(statusVi(t.status))}</td>
-        <td>${esc(t.step || "—")}</td>
+        <td>${esc(stepVi(t.step))}</td>
         <td>${fmtTime(t.elapsed)}</td>`;
       tr.onclick = () => { state.selected.task = t.id; state.logTask = t.id; refreshTasks(); };
       tr.ondblclick = () => { state.logTask = t.id; setTab("log"); };
@@ -281,10 +368,62 @@ async function refreshTasks() {
     });
   }
   renderLogTaskList();
+  refreshHistory();
+}
+
+async function refreshHistory() {
+  const tb = $("#hist-table tbody");
+  if (!tb) return;
+  let rows = [];
+  try { rows = await api("/api/tasks/history?limit=20"); } catch { return; }
+  tb.innerHTML = "";
+  if (!rows.length) {
+    const tr = el("tr", "empty");
+    const td = el("td", "", "Chưa có lượt chạy nào được ghi.");
+    td.colSpan = 5;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+    return;
+  }
+  rows.forEach((r) => {
+    const tr = el("tr");
+    tr.innerHTML = `
+      <td>${esc(r.account)}</td>
+      <td>${esc(stepVi(r.step || r.status))}</td>
+      <td>${esc(sourceVi(r.source))}</td>
+      <td title="${esc(r.product_url)}">${esc((r.product_url || "").slice(0, 60))}</td>
+      <td>${esc((r.started_at || "").replace("T", " "))}</td>`;
+    tr.onclick = () => { state.logTask = r.id; setTab("log"); };
+    tb.appendChild(tr);
+  });
+}
+
+function sourceVi(s) {
+  return ({ tasks: "Tasks", monitor: "Monitor", test: "Test", hold: "Treo" }[s] || s || "—");
 }
 
 function statusVi(s) {
   return ({ queued: "Chờ", running: "Đang chạy", paused: "Tạm dừng", done: "Xong", error: "Lỗi", stopped: "Đã dừng" }[s] || s);
+}
+
+// Bước/kết quả nghiệp vụ do engine trả về
+const STEP_VI = {
+  pending: "Chuẩn bị",
+  ordered: "Đã đặt hàng",
+  dry_run: "Dry-run xong",
+  out_of_stock: "Hết hàng",
+  price_skip: "Giá vượt mức",
+  awaiting_confirm: "Chờ xác nhận",
+  add_failed: "Không thêm được giỏ",
+  checkout_failed: "Không vào thanh toán",
+  confirm_failed: "Không bấm được xác nhận",
+  unverified: "Chưa xác nhận được",
+  stopped: "Đã dừng",
+  error: "Lỗi",
+};
+function stepVi(s) {
+  if (!s) return "—";
+  return STEP_VI[s] || s;
 }
 function fmtTime(sec) {
   sec = Math.max(0, Number(sec) || 0);
@@ -349,7 +488,14 @@ function renderLog() {
 
 $("#log-search").oninput = (e) => { state.logFilter = e.target.value; renderLog(); };
 $("#log-level").onchange = (e) => { state.logLevel = e.target.value; renderLog(); };
-$("#log-clear").onclick = () => { state.logLines = []; renderLog(); };
+$("#log-clear").onclick = async () => {
+  state.logLines = [];
+  renderLog();
+  try {
+    await api("/api/logs" + (state.logTask ? "?task_id=" + encodeURIComponent(state.logTask) : ""), { method: "DELETE" });
+    await pullLogs();
+  } catch { /* backend có thể đã tắt */ }
+};
 $("#log-copy").onclick = async () => {
   const text = state.logLines.map((l) => `${l.at} ${l.level.toUpperCase()} ${l.text}`).join("\n");
   await navigator.clipboard.writeText(text);
@@ -432,13 +578,18 @@ async function loadProxies() {
     const tr = el("tr");
     tr.dataset.id = p.account_id;
     const t = p.test || {};
+    const s = p.site || {};
     const res = t.ok === true ? "OK" : t.ok === false ? "Lỗi" : "Chưa test";
+    // Proxy sống nhưng bị site chặn là trường hợp phổ biến → hiện riêng
+    const siteTxt =
+      s.ok === true ? "Mở được" : s.ok === false ? `Bị chặn${s.status ? ` (${s.status})` : ""}` : "Chưa test";
     tr.innerHTML = `
       <td>${esc(p.account)}</td>
       <td>${esc(p.proxy)}</td>
       <td>${esc(res)}</td>
       <td>${esc(t.ip || "-")}</td>
       <td>${t.ms != null ? esc(t.ms) : "-"}</td>
+      <td class="${s.ok === false ? "cell-bad" : s.ok === true ? "cell-good" : ""}">${esc(siteTxt)}</td>
       <td>${esc(t.at || "-")}</td>`;
     tr.onclick = () => selectRow("#proxy-table", tr, "proxy", p.account_id);
     tb.appendChild(tr);
@@ -453,10 +604,42 @@ async function testProxy(accountId) {
   await loadProxies();
 }
 
+async function testProxySite(accountId) {
+  try {
+    const r = await api(`/api/proxies/${accountId}/test-site`, { method: "POST", body: {} });
+    toast(
+      r.ok ? `Yodobashi OK · HTTP ${r.status} · ${r.ms}ms` : `Proxy bị site chặn: ${r.error || ""}`,
+      r.ok ? "ok" : "err",
+    );
+  } catch (e) { toast(e.message, "err"); }
+  await loadProxies();
+}
+
 $("#px-test1").onclick = () => state.selected.proxy ? testProxy(state.selected.proxy) : toast("Chọn một dòng trước.", "warn");
 $("#px-testall").onclick = async () => {
-  for (const p of state.proxies) if (p.proxy !== "-") await testProxy(p.account_id);
-  toast("Đã test xong.", "ok");
+  const list = state.proxies.filter((p) => p.proxy !== "-");
+  if (!list.length) return toast("Chưa có proxy nào để test.", "warn");
+  toast(`Đang test ${list.length} proxy…`, "");
+  try {
+    const res = await api("/api/proxies/test-all", { method: "POST" });
+    const okCount = res.filter((r) => r.ok).length;
+    toast(`Test xong: ${okCount}/${res.length} proxy sống.`, okCount === res.length ? "ok" : "warn");
+  } catch (e) { toast(e.message, "err"); }
+  await loadProxies();
+};
+$("#px-sitetest").onclick = async () => {
+  const list = state.proxies.filter((p) => p.proxy !== "-");
+  if (!list.length) return toast("Chưa có proxy nào để test.", "warn");
+  toast(`Đang thử mở yodobashi.com qua ${list.length} proxy…`, "");
+  try {
+    const res = await api("/api/proxies/test-site", { method: "POST", body: {} });
+    const okCount = res.filter((r) => r.ok).length;
+    toast(
+      `${okCount}/${res.length} proxy mở được Yodobashi${okCount < res.length ? " — còn lại bị chặn" : ""}.`,
+      okCount === res.length ? "ok" : "warn",
+    );
+  } catch (e) { toast(e.message, "err"); }
+  await loadProxies();
 };
 $("#px-edit").onclick = () => {
   const id = state.selected.proxy;
@@ -484,9 +667,19 @@ $("#px-del").onclick = async () => {
 function countProxyLines() {
   const text = $("#px-bulk-text").value;
   const n = text
-    .split("\n")
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith("#") && !s.startsWith("//") && (s.includes(":") || s.includes(","))).length;
+    .trim()
+    .startsWith("[")
+    ? (() => {
+        try {
+          const arr = JSON.parse(text);
+          const list = Array.isArray(arr) ? arr : arr.proxies || arr.list || arr.items || [];
+          return Array.isArray(list) ? list.length : 0;
+        } catch { return 0; }
+      })()
+    : text
+        .split("\n")
+        .map((s) => s.trim())
+        .filter((s) => s && !s.startsWith("#") && !s.startsWith("//") && (s.includes(":") || s.includes(","))).length;
   $("#px-bulk-status").textContent = `${n} proxy trong danh sách`;
   return n;
 }
@@ -510,13 +703,14 @@ $("#px-file-input").onchange = async (e) => {
   }
 };
 
-async function applyBulkProxies(thenTest = false) {
+async function applyBulkProxies(mode = "none") {
   const text = $("#px-bulk-text").value;
   if (!countProxyLines()) return toast("Danh sách proxy trống.", "warn");
   const target = $("#px-bulk-target").value;
   const body = {
     text,
     target,
+    mode: $("#px-bulk-mode") ? $("#px-bulk-mode").value : "each",
     clear: $("#px-bulk-clear").checked,
     account_ids: target === "selected" ? state.accounts.filter((a) => a.id === state.selected.proxy).map((a) => a.id) : [],
   };
@@ -525,15 +719,25 @@ async function applyBulkProxies(thenTest = false) {
     const r = await api("/api/proxies/bulk", { method: "POST", body });
     toast(`Đã gán ${r.applied}/${r.targets} proxy${r.unused ? ` · ${r.unused} dòng dư` : ""}`, "ok");
     await loadProxies();
-    if (thenTest) {
-      for (const p of state.proxies) if (p.proxy !== "-") await testProxy(p.account_id);
-      toast("Đã test xong toàn bộ.", "ok");
+    if (mode !== "none" && r.applied) {
+      const site = mode === "site";
+      toast(`Đang ${site ? "mở thử yodobashi.com qua" : "test"} ${r.applied} proxy…`, "");
+      const res = await api(site ? "/api/proxies/test-site" : "/api/proxies/test-all", { method: "POST", body: {} });
+      const okCount = res.filter((x) => x.ok).length;
+      toast(
+        site
+          ? `${okCount}/${res.length} proxy mở được Yodobashi${okCount < res.length ? " — còn lại bị chặn" : ""}.`
+          : `Test xong: ${okCount}/${res.length} proxy sống.`,
+        okCount === res.length ? "ok" : "warn",
+      );
+      await loadProxies();
     }
   } catch (e) { toast(e.message, "err"); }
 }
 
-$("#px-bulk-apply").onclick = () => applyBulkProxies(false);
-$("#px-bulk-test").onclick = () => applyBulkProxies(true);
+$("#px-bulk-apply").onclick = () => applyBulkProxies("none");
+$("#px-bulk-test").onclick = () => applyBulkProxies("connect");
+$("#px-bulk-site").onclick = () => applyBulkProxies("site");
 
 // ------------------------------------------------------------------ PROFILE
 async function loadProfiles() {
@@ -635,6 +839,34 @@ $("#s-testhook").onclick = async () => {
   } catch (e) { toast(e.message, "err"); }
 };
 
+$("#s-backup").onclick = async () => {
+  try {
+    const r = await api("/api/db/backup", { method: "POST" });
+    toast(`Đã sao lưu (${Math.round((r.size || 0) / 1024)} KB).`, "ok");
+    await loadSystemInfo();
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#s-openlogs").onclick = () => window.AB_OPEN_LOG && window.AB_OPEN_LOG();
+
+$("#s-cleanup").onclick = async () => {
+  try {
+    const r = await api("/api/system/cleanup", { method: "POST", body: { days: 14 } });
+    toast(`Đã xoá ${r.removed} tệp cũ.`, "ok");
+  } catch (e) { toast(e.message, "err"); }
+};
+
+async function loadSystemInfo() {
+  try {
+    const h = await api("/api/health");
+    $("#s-version").textContent = h.version || "—";
+    $("#s-count-acc").textContent = (h.db && h.db.accounts) || 0;
+    $("#s-count-runs").textContent = (h.db && h.db.runs) || 0;
+    const bk = await api("/api/db/backups");
+    $("#s-backup-count").textContent = bk.length;
+  } catch { /* backend đang khởi động */ }
+}
+
 // ------------------------------------------------------------------ MONITOR
 async function loadMonitor() {
   try {
@@ -657,8 +889,15 @@ async function loadMonitor() {
   $("#m-sound").checked = !!m.sound;
 
   const running = !!m.running;
-  $("#m-status").textContent = running ? `Đang nghe${m.user ? " · " + m.user : ""}` : "Chưa nghe";
+  $("#m-status").textContent = running
+    ? `Đang nghe${m.dry ? " · chế độ nghe thử" : ""}${m.user ? " · " + m.user : ""}`
+    : "Chưa nghe";
   $("#m-dot").className = "dot " + (running ? "run" : "");
+  const dryBtn = $("#m-dry");
+  if (dryBtn) dryBtn.textContent = running && m.dry ? "Tắt nghe thử" : "Nghe thử (không mua)";
+  $("#m-token").placeholder = m.has_token
+    ? "Đã lưu token — để trống = giữ nguyên"
+    : "Discord user token — chưa có token";
   const stats = m.stats || {};
   $("#m-stat-scanned").textContent = stats.scanned || 0;
   $("#m-stat-filtered").textContent = stats.filtered || 0;
@@ -684,6 +923,29 @@ async function loadMonitor() {
   $("#m-held").textContent = (m.held || []).length
     ? `Đã treo ${m.held.length} account: ${m.held.map((h) => h.account).join(", ")}`
     : "Chưa treo account nào (bấm Đăng nhập & treo ngay)";
+
+  const q = m.queue || [];
+  $("#m-stat-links").textContent = stats.links || q.length || 0;
+  // "Âm thanh khi nổ": kêu 1 tiếng khi hàng đợi có link mới
+  const seen = state.queueSeen || 0;
+  if (q.length > seen && $("#m-sound") && $("#m-sound").checked) beep();
+  state.queueSeen = q.length;
+  const qBox = $("#m-queue");
+  if (qBox) {
+    qBox.innerHTML = "";
+    if (!q.length) {
+      qBox.appendChild(el("div", "muted", "Chưa bắt được link nào."));
+    } else {
+      q.slice().reverse().forEach((item) => {
+        const row = el("div", "queue-row");
+        row.innerHTML = `<span class="t">${esc(item.at || "")}</span>
+          <span class="u" title="${esc(item.url)}">${esc((item.url || "").slice(0, 70))}</span>
+          <span class="ch">${esc(item.author || "")}</span>`;
+        row.onclick = () => { $("#f-url").value = item.url || ""; setTab("tasks"); toast("Đã đưa link vào tab Tasks.", "ok"); };
+        qBox.appendChild(row);
+      });
+    }
+  }
 }
 
 function monitorPayload() {
@@ -739,8 +1001,15 @@ $("#m-stop").onclick = async () => {
 
 $("#m-dry").onclick = async () => {
   try {
-    await api("/api/monitor/start", { method: "POST", body: { dry: true } });
-    toast("Đang nghe thử (không mua).", "ok");
+    if (state.monitor && state.monitor.running) {
+      // đang chạy: bật/tắt chế độ nghe thử ngay, không cần khởi động lại
+      const next = !state.monitor.dry;
+      await api("/api/monitor/dry", { method: "POST", body: { dry: next } });
+      toast(next ? "Đang nghe thử (không mua)." : "Đã tắt nghe thử — link mới sẽ mua thật.", next ? "ok" : "warn");
+    } else {
+      await api("/api/monitor/start", { method: "POST", body: { dry: true } });
+      toast("Đang nghe thử (không mua).", "ok");
+    }
     await loadMonitor();
   } catch (e) { toast(e.message, "err"); }
 };
@@ -776,18 +1045,111 @@ $("#m-addchannel").onclick = async () => {
   });
 };
 
+$("#m-fetchchannels").onclick = async () => {
+  let list = [];
+  try {
+    list = await api("/api/monitor/discord/channels");
+  } catch (e) {
+    return toast(e.message, "err");
+  }
+  if (!list.length) return toast("Token không đọc được kênh nào.", "warn");
+  const have = new Set((state.monitor.channels || []).map((c) => c.id));
+  const rows = list
+    .map(
+      (c, i) => `<label class="chk" style="display:flex;gap:6px;align-items:center;padding:2px 0">
+        <input type="checkbox" data-ch="${i}" ${have.has(c.id) ? "checked" : ""} />
+        <span>${esc(c.guild ? c.guild + " / " : "")}${esc(c.name || c.id)}</span>
+        <span class="muted">${esc(c.id)}</span>
+      </label>`
+    )
+    .join("");
+  modal({
+    title: `Kênh token đọc được (${list.length})`,
+    html: `<div class="channels" style="max-height:340px;overflow:auto">${rows}</div>
+      <p class="note">Tick các kênh muốn theo dõi. Bỏ tick hết = theo dõi tất cả.</p>`,
+    okText: "Lưu kênh",
+    onOk: async () => {
+      const picked = $$("#modal-body input[data-ch]")
+        .filter((c) => c.checked)
+        .map((c) => list[Number(c.dataset.ch)]);
+      await api("/api/monitor", {
+        method: "PUT",
+        body: { channels: picked.map((c) => ({ id: c.id, name: c.name || c.id, guild: c.guild || "" })) },
+      });
+      await loadMonitor();
+      toast(`Đã lưu ${picked.length} kênh.`, "ok");
+    },
+  });
+};
+
 $("#m-h3x-login").onclick = async () => {
   try {
     const r = await api("/api/discover", { method: "POST", body: { url: $("#m-h3x").value.trim() || "https://www.yodobashi.com/" } });
     toast("Đã mở Chrome riêng — đăng nhập rồi đóng cửa sổ.", "ok");
   } catch (e) { toast(e.message, "err"); }
 };
-$("#m-h3x-check").onclick = () => toast("Cookie dùng chung profile Chrome; luôn kiểm tra lại khi chạy thật.", "");
+$("#m-h3x-check").onclick = async () => {
+  const url = ($("#m-h3x").value || "").trim() || (state.monitor && state.monitor.queue && state.monitor.queue.length
+    ? state.monitor.queue[state.monitor.queue.length - 1].url
+    : "");
+  if (!url) return toast("Chưa có link để kiểm tra — dán link h3xagon hoặc chờ monitor bắt link.", "warn");
+  $("#m-h3x-status").textContent = "Đang kiểm tra…";
+  $("#m-h3x-dot").className = "dot";
+  try {
+    const r = await api("/api/check-link", { method: "POST", body: { url } });
+    $("#m-h3x-dot").className = "dot " + (r.ok ? "on" : "err");
+    $("#m-h3x-status").textContent = r.ok
+      ? `OK ${r.status} · ${r.ms} ms${r.via_proxy ? " · qua proxy" : ""}`
+      : `Lỗi: ${r.error || "HTTP " + r.status}`;
+    toast(r.ok ? `Link mở được: ${r.title || r.url}` : `Link lỗi: ${r.error || r.status}`, r.ok ? "ok" : "err");
+  } catch (e) {
+    $("#m-h3x-dot").className = "dot err";
+    $("#m-h3x-status").textContent = e.message;
+    toast(e.message, "err");
+  }
+};
 
-$("#m-holdstart").onclick = () => toast("Treo sẵn: tính năng mở Chrome giữ phiên (xem engine/yodobashi.py · run_keepalive).", "");
+$("#m-holdstart").onclick = async () => {
+  const ids = $$("#m-accounts input[data-macc]").filter((c) => c.checked).map((c) => c.dataset.macc);
+  if (!ids.length) return toast("Tick tài khoản cần treo trước.", "warn");
+  try {
+    const r = await api("/api/tasks/hold/start", {
+      method: "POST",
+      body: { account_ids: ids, limit: Number($("#m-holdmax").value || 3) },
+    });
+    toast(`Đang treo ${r.held.length} tài khoản — Chrome đã mở, đăng nhập sẵn.`, "ok");
+    await loadMonitor();
+  } catch (e) { toast(e.message, "err"); }
+};
 
-$("#m-clear").onclick = () => { $("#m-log").innerHTML = ""; };
-$("#m-sound").onchange = () => {};
+$("#m-holdstop").onclick = async () => {
+  try {
+    await api("/api/tasks/hold/stop", { method: "POST", body: {} });
+    toast("Đã bỏ treo toàn bộ tài khoản.", "warn");
+    await loadMonitor();
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#m-queueclear").onclick = async () => {
+  try {
+    await api("/api/monitor/queue/clear", { method: "POST" });
+    renderMonitorLog();
+    toast("Đã xoá hàng đợi link.", "ok");
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#m-clear").onclick = async () => {
+  $("#m-log").innerHTML = "";
+  try {
+    await api("/api/logs?task_id=monitor", { method: "DELETE" });
+    await pullLogs();
+  } catch { /* ignore */ }
+};
+$("#m-sound").onchange = async () => {
+  try {
+    await api("/api/monitor", { method: "PUT", body: { sound: $("#m-sound").checked } });
+  } catch { /* ignore */ }
+};
 
 // ------------------------------------------------------------------ polling
 async function tick() {
@@ -844,38 +1206,42 @@ function renderMonitorLog() {
 const GUIDE = `
 <h3>1. Tổng quan</h3>
 <p>App gồm 2 phần: <b>engine Python</b> (FastAPI + Selenium, chạy Chrome thật cho từng tài khoản) và <b>giao diện Electron</b>.
-Engine chỉ nằm ở máy này; dữ liệu nhạy cảm (mật khẩu, thẻ, token) được mã hoá DPAPI trong database <code>data/yodobashi.db</code>.</p>
+Engine chạy cục bộ trên máy này; dữ liệu nhạy cảm (mật khẩu, thẻ, token) được mã hoá DPAPI trong database <code>data/yodobashi.db</code>.</p>
 <ul>
-<li><b>Tasks</b> — chạy mua/đặt hàng cho các tài khoản đã tick.</li>
+<li><b>Tasks</b> — chạy mua/đặt hàng cho các tài khoản đã tick; xem lịch sử 20 lượt gần nhất.</li>
 <li><b>Nhật ký</b> — log chi tiết từng task, tìm/lọc/sao chép/lưu file.</li>
-<li><b>Monitor</b> — nghe kênh Discord, bắt link Yodobashi mới rồi tự tạo task.</li>
+<li><b>Monitor</b> — nghe kênh Discord, bắt link Yodobashi mới vào hàng đợi rồi tự tạo task.</li>
 <li><b>Account / Proxy / Tên profile</b> — quản lý tài khoản, proxy riêng từng acc, hồ sơ thẻ.</li>
-<li><b>Settings</b> — webhook, thời gian chờ, chế độ Chrome ẩn.</li>
+<li><b>Settings</b> — webhook, thời gian chờ, chế độ Chrome ẩn, sao lưu &amp; bảo trì.</li>
 </ul>
+<p class="note">Kiến trúc theo MVC: <code>ui/</code> (View) → <code>engine/controllers</code> (Controller) → <code>engine/services</code> (nghiệp vụ) → <code>engine/store.py</code> + <code>engine/db.py</code> (Model).</p>
 
 <h3>2. Cài đặt &amp; chạy</h3>
 <ul>
 <li>Cài Python 3.10+ và Node.js 18+.</li>
 <li>Chạy <code>install.bat</code> — tạo <code>.venv</code>, cài thư viện Python và Electron.</li>
 <li>Chạy <code>start.bat</code> — bật backend rồi mở giao diện.</li>
-<li>Backend riêng: <code>.venv\Scripts\python.exe start.py --web</code></li>
+<li>Backend riêng: <code>.venv\\Scripts\\python.exe start.py --web</code> · API docs: <code>http://127.0.0.1:8790/docs</code></li>
 </ul>
 
 <h3>3. Quy trình mua</h3>
 <ul>
-<li>Thêm tài khoản ở tab <b>Account</b> (email + mật khẩu).</li>
+<li>Thêm tài khoản ở tab <b>Account</b> (email + mật khẩu). Cột Trạng thái cho biết acc đã sẵn sàng chưa.</li>
+<li>Tạo hồ sơ thẻ ở tab <b>Tên profile</b> rồi gán tên profile cho tài khoản.</li>
 <li>Gán proxy riêng ở tab <b>Proxy</b> nếu Yodobashi chặn IP.</li>
 <li>Dán URL sản phẩm ở tab <b>Tasks</b>, tick tài khoản, đặt giờ mở bán JST (nếu có).</li>
-<li>Bấm <b>Bắt đầu</b>. Theo dõi bảng Task và tab Nhật ký.</li>
+<li>Bấm <b>Bắt đầu</b>. Theo dõi bảng Task, dùng <b>Tạm dừng</b>/<b>Tiếp tục</b> để can thiệp trước bước xác nhận.</li>
 </ul>
 
 <h3>4. Proxy</h3>
 <ul>
-<li><b>Nhập danh sách</b>: dán nhiều dòng, mỗi dòng một proxy — <code>host:port:user:pass</code>, <code>user:pass@host:port</code>, <code>http://host:port</code>, hoặc <code>socks5://host:port</code>.</li>
+<li><b>Nhập danh sách</b>: dán nhiều dòng, mỗi dòng một proxy — <code>host:port:user:pass</code>, <code>user:pass@host:port</code>, <code>http://host:port</code>, <code>socks5://host:port</code>, CSV <code>host,port,user,pass</code>, hoặc file JSON.</li>
 <li><b>Tải file proxy</b>: hỗ trợ .txt / .csv / .json; dòng trống và dòng bắt đầu bằng <code>#</code> bị bỏ qua.</li>
-<li>Chọn phạm vi gán: <b>tài khoản đang bật</b>, <b>tài khoản đã chọn</b>, hoặc <b>tất cả</b>. Proxy được gán lần lượt theo thứ tự dòng.</li>
-<li><b>Gán &amp; test tất cả</b> để kiểm tra IP/độ trễ ngay sau khi gán.</li>
-<li>Lưu ý: SOCKS có mật khẩu không dùng được vì Chrome không hỗ trợ.</li>
+<li>Chọn phạm vi gán: <b>tài khoản đang bật</b>, <b>tài khoản đã chọn</b>, hoặc <b>tất cả</b>, cùng cách chia: lần lượt / lặp vòng / dùng chung.</li>
+<li><b>Test kết nối</b> chỉ cho biết proxy có sống (đổi được IP).</li>
+<li><b>Test Yodobashi</b> mở thử yodobashi.com bằng Chrome thật qua proxy — cột <b>Yodobashi</b> hiện <span style="color:#4ade80">Mở được</span> hoặc <span style="color:#f87171">Bị chặn (403)</span>.</li>
+<li><b>Quan trọng:</b> proxy sống vẫn có thể bị Yodobashi chặn (IP datacenter). Chỉ những proxy <b>Mở được</b> mới nên dùng để mua.</li>
+<li>Lưu ý: SOCKS có mật khẩu không dùng được vì Chrome không hỗ trợ. Proxy HTTP có mật khẩu đi qua relay nội bộ nên vẫn chạy được.</li>
 </ul>
 
 <h3>5. Monitor Discord</h3>
@@ -893,6 +1259,12 @@ Engine chỉ nằm ở máy này; dữ liệu nhạy cảm (mật khẩu, thẻ,
 <li><b>Hết hàng</b>: có từ này thì bỏ qua (Out of Stock, 在庫なし…).</li>
 <li><b>Loại trừ</b>: có từ này là bỏ ngay.</li>
 </ul>
+<h3 style="font-size:12px">5.3 Hàng đợi &amp; treo phiên</h3>
+<ul>
+<li>Link bắt được đưa vào <b>Hàng đợi link</b>; bấm một dòng để đưa URL sang tab Tasks.</li>
+<li><b>Treo sẵn account</b>: mở Chrome và đăng nhập trước, giữ phiên chờ link — <b>Bỏ treo tất cả</b> để đóng.</li>
+<li><b>Chế độ</b> khi nổ link: Auto Checkout (mua ngay) · Dừng ở trang xác nhận · Chỉ báo (không mua).</li>
+</ul>
 
 <h3>6. Chờ 3-D Secure</h3>
 <p>Khi ngân hàng gửi OTP, app dừng ở bước xác thực trong thời gian <code>Chờ 3-D Secure</code>.
@@ -909,14 +1281,20 @@ Bạn nhập OTP trực tiếp trong cửa sổ Chrome đang mở. Tăng thời 
 
 <h3>8. Cấu trúc dự án</h3>
 <ul>
-<li><code>engine/api.py</code> — REST API.</li>
+<li><code>engine/api.py</code> — lắp ráp app FastAPI (chỉ include router).</li>
+<li><code>engine/container.py</code> — composition root: một chỗ tạo Store + service + controller.</li>
+<li><code>engine/controllers/</code> — router HTTP cho từng tài nguyên (không chứa nghiệp vụ).</li>
+<li><code>engine/services/</code> — nghiệp vụ: account, proxy, profile, settings, task, monitor, system.</li>
+<li><code>engine/errors.py</code> — lỗi nghiệp vụ (mã HTTP đi kèm).</li>
 <li><code>engine/yodobashi.py</code> — luồng mua (login → giỏ → thanh toán → xác nhận).</li>
-<li><code>engine/browser.py</code> — tạo Chrome riêng từng acc + proxy.</li>
+<li><code>engine/browser.py</code> — tạo Chrome riêng từng acc + proxy, và <code>probe_site()</code> để thử proxy với đúng trang đích.</li>
+<li><code>engine/proxy_relay.py</code> — relay 127.0.0.1 giúp Chrome dùng được proxy có user/pass (Chrome 137+ đã chặn extension).</li>
 <li><code>engine/discord_monitor.py</code> — gateway Discord.</li>
 <li><code>engine/db.py</code> · <code>engine/store.py</code> — SQLite + mã hoá dữ liệu.</li>
 <li><code>engine/selectors.json</code> — selector site (sửa khi site đổi).</li>
 <li><code>desktop/main.js</code> — cửa sổ Electron.</li>
 <li><code>ui/</code> — giao diện.</li>
+<li><code>ROADMAP.md</code> — bản đồ tab → endpoint → service → bảng, kèm checklist kiểm tra.</li>
 </ul>
 `;
 
@@ -931,8 +1309,10 @@ async function boot() {
   }
   await refreshTasks();
   await pullLogs();
+  await loadSystemInfo();
   setInterval(tick, 1500);
   setInterval(loadSettings, 30000);
+  setInterval(loadSystemInfo, 30000);
 }
 
 boot();

@@ -60,6 +60,14 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _col(row: Any, name: str, default: Any = None) -> Any:
+    """Đọc cột có thể chưa tồn tại (DB cũ chưa migrate xong)."""
+    try:
+        return row[name]
+    except (IndexError, KeyError):
+        return default
+
+
 class Store:
     """Bọc Database, giữ nguyên API cũ để phần còn lại của app không phải đổi."""
 
@@ -143,7 +151,9 @@ class Store:
         out = []
         for r in rows:
             acc = self._acc_row(r)
-            acc["password"] = dpapi.mask(dpapi.unprotect(acc["password"]), 0)
+            real = dpapi.unprotect(acc["password"])
+            acc["has_password"] = bool(real)
+            acc["password"] = dpapi.mask(real, 0)
             out.append(acc)
         return out
 
@@ -152,7 +162,9 @@ class Store:
         if not row:
             return None
         acc = self._acc_row(row)
-        acc["password"] = dpapi.mask(dpapi.unprotect(acc["password"]), 0)
+        real = dpapi.unprotect(acc["password"])
+        acc["has_password"] = bool(real)
+        acc["password"] = dpapi.mask(real, 0)
         return acc
 
     def upsert_account(self, payload: dict[str, Any], _raw: bool = False) -> dict[str, Any]:
@@ -241,6 +253,12 @@ class Store:
                 "ms": row["test_ms"],
                 "at": row["test_at"] or "",
             },
+            # Kiểm tra riêng với yodobashi.com: proxy sống chưa chắc vào được site
+            "site": {
+                "ok": None if _col(row, "site_ok") is None else bool(_col(row, "site_ok")),
+                "status": _col(row, "site_status"),
+                "at": _col(row, "site_at") or "",
+            },
         }
 
     def proxies(self) -> list[dict[str, Any]]:
@@ -301,6 +319,13 @@ class Store:
         self.db.exec(
             "UPDATE proxies SET test_ok = ?, test_ip = ?, test_ms = ?, test_at = ? WHERE account_id = ?",
             (1 if ok else 0, ip or "", ms, time.strftime("%Y-%m-%d %H:%M:%S"), account_id),
+        )
+
+    def save_proxy_site(self, account_id: str, ok: bool, status: int | None) -> None:
+        """Lưu kết quả kiểm tra riêng với yodobashi.com."""
+        self.db.exec(
+            "UPDATE proxies SET site_ok = ?, site_status = ?, site_at = ? WHERE account_id = ?",
+            (1 if ok else 0, status, time.strftime("%Y-%m-%d %H:%M:%S"), account_id),
         )
 
     # ---------------------------------------------------------------- profiles
@@ -451,6 +476,84 @@ class Store:
             self._kv_set("monitor", cur)
             return self.monitor()
 
+    # ---------------------------------------------------------------- runs / events
+    def save_run(self, run: dict[str, Any]) -> None:
+        """Ghi/ghi đè một lượt chạy vào bảng runs."""
+        self.db.exec(
+            """INSERT INTO runs(id, account_id, account_name, product_url, status, step, result,
+                   source, options, started_at, ended_at, elapsed)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET
+                   status = excluded.status, step = excluded.step, result = excluded.result,
+                   ended_at = excluded.ended_at, elapsed = excluded.elapsed""",
+            (
+                run.get("id", ""),
+                run.get("account_id", ""),
+                run.get("account_name", ""),
+                run.get("product_url", ""),
+                run.get("status", ""),
+                run.get("step", ""),
+                json.dumps(run.get("result") or {}, ensure_ascii=False),
+                run.get("source", "tasks"),
+                json.dumps(run.get("options") or {}, ensure_ascii=False),
+                run.get("started_at", ""),
+                run.get("ended_at", ""),
+                int(run.get("elapsed") or 0),
+            ),
+        )
+
+    def runs(self, limit: int = 200, account_id: str = "") -> list[dict[str, Any]]:
+        if account_id:
+            rows = self.db.rows(
+                "SELECT * FROM runs WHERE account_id = ? ORDER BY started_at DESC LIMIT ?", (account_id, limit)
+            )
+        else:
+            rows = self.db.rows("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
+        out = []
+        for r in rows:
+            out.append(
+                {
+                    "id": r["id"],
+                    "account_id": r["account_id"],
+                    "account": r["account_name"],
+                    "product_url": r["product_url"],
+                    "status": r["status"],
+                    "step": r["step"],
+                    "result": _loads(r["result"]),
+                    "source": r["source"],
+                    "options": _loads(r["options"]),
+                    "started_at": r["started_at"],
+                    "ended_at": r["ended_at"],
+                    "elapsed": r["elapsed"],
+                }
+            )
+        return out
+
+    def run_stats(self) -> dict[str, Any]:
+        total = self.db.scalar("SELECT COUNT(*) FROM runs", default=0) or 0
+        ordered = self.db.scalar("SELECT COUNT(*) FROM runs WHERE status = 'done'", default=0) or 0
+        failed = self.db.scalar("SELECT COUNT(*) FROM runs WHERE status = 'error'", default=0) or 0
+        by_status: dict[str, int] = {}
+        for r in self.db.rows("SELECT status, COUNT(*) AS n FROM runs GROUP BY status"):
+            by_status[r["status"]] = r["n"]
+        return {"total": total, "ordered": ordered, "failed": failed, "by_status": by_status}
+
+    def log_event(self, kind: str, payload: dict[str, Any] | None = None, ref: str = "") -> None:
+        self.db.exec(
+            "INSERT INTO events(kind, ref, payload, at) VALUES(?,?,?,?)",
+            (kind, ref, json.dumps(payload or {}, ensure_ascii=False), _now()),
+        )
+
+    def events(self, kind: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        if kind:
+            rows = self.db.rows("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?", (kind, limit))
+        else:
+            rows = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+        return [
+            {"id": r["id"], "kind": r["kind"], "ref": r["ref"], "payload": _loads(r["payload"]), "at": r["at"]}
+            for r in rows
+        ]
+
     # ---------------------------------------------------------------- backup
     def backup_to(self, target: Path | str) -> Path:
         """Sao lưu nóng an toàn (API backup của SQLite)."""
@@ -469,7 +572,18 @@ class Store:
             "accounts": self.db.scalar("SELECT COUNT(*) FROM accounts", default=0) or 0,
             "proxies": self.db.scalar("SELECT COUNT(*) FROM proxies", default=0) or 0,
             "profiles": self.db.scalar("SELECT COUNT(*) FROM profiles", default=0) or 0,
+            "runs": self.db.scalar("SELECT COUNT(*) FROM runs", default=0) or 0,
+            "events": self.db.scalar("SELECT COUNT(*) FROM events", default=0) or 0,
         }
+
+
+def _loads(raw: str) -> Any:
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
 
 
 def parse_proxy(raw: str) -> dict[str, Any]:

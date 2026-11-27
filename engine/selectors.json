@@ -31,9 +31,10 @@
     "out_of_stock": [".js_outOfStock", ".soldout", ".outOfStock"],
     "go_to_cart": ["a[href*='cart.html']", "a:has-text('カートを見る')"]
   },
-  "cart": {
+    "cart": {
     "rows": ["table.cartTable tbody tr", ".cartItem"],
     "remove": ["a.js_deleteCartItem", "button.js_deleteCartItem", "a:has-text('削除')"],
+    "total": [".cartTotal", "#js_cartTotal", ".totalPrice", "td.total"],
     "proceed": [
       "a:has-text('購入手続きへ')",
       "button:has-text('購入手続きへ')",

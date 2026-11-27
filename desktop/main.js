@@ -38,6 +38,12 @@ function apiAlive() {
 }
 
 function pythonCmd() {
+  // Ưu tiên Python trong .venv của dự án để có đủ thư viện đã cài
+  const venv =
+    process.platform === "win32"
+      ? path.join(ROOT, ".venv", "Scripts", "python.exe")
+      : path.join(ROOT, ".venv", "bin", "python");
+  if (fs.existsSync(venv)) return venv;
   return process.platform === "win32" ? "python" : "python3";
 }
 
