@@ -1,0 +1,34 @@
+# ---- Python ----
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- Node ----
+node_modules/
+npm-debug.log*
+package-lock.json.bak
+
+# ---- Dữ liệu cá nhân: KHÔNG BAO GIỜ commit ----
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+_pyver.tmp
+_t*.bat
+_dbg.bat
+
+# ---- Hệ điều hành / IDE ----
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# ---- Build ----
+dist/
+build/
+out/

@@ -1,0 +1,52 @@
+{
+  "_comment": "Selector của yodobashi.com. Sửa ở đây khi site đổi giao diện, không cần sửa code.",
+  "login_url": "https://www.yodobashi.com/ec/member/login.html",
+  "cart_url": "https://order.yodobashi.com/ec/cart/cart.html",
+  "order_history_url": "https://order.yodobashi.com/ec/order/history.html",
+  "login": {
+    "email": ["#loginId", "input[name='loginId']", "input#loginid", "input[type='email']"],
+    "password": ["#password", "input[name='password']", "input[type='password']"],
+    "submit": [
+      "button[name='login']",
+      "#loginBtn",
+      "input[type='submit'][value*='ログイン']",
+      "button[type='submit']"
+    ],
+    "logged_in_markers": ["ログアウト", "#logout", "a[href*='logout']"],
+    "error": [".error", ".errormessage", "#loginError"]
+  },
+  "product": {
+    "add_to_cart": [
+      "a.js_addCart",
+      "button.js_addCart",
+      "#js_addCart",
+      "input[name='addCart']",
+      "a[href*='cart/add']",
+      "button:has-text('カートに入れる')",
+      "a:has-text('カートに入れる')"
+    ],
+    "quantity": ["select[name='quantity']", "#quantity", "select.js_quantity"],
+    "price": [".productPrice", "#js_productPrice", ".price", "span[itemprop='price']"],
+    "title": ["h1", ".productName", "span[itemprop='name']"],
+    "out_of_stock": [".js_outOfStock", ".soldout", ".outOfStock"],
+    "go_to_cart": ["a[href*='cart.html']", "a:has-text('カートを見る')"]
+  },
+  "cart": {
+    "rows": ["table.cartTable tbody tr", ".cartItem"],
+    "remove": ["a.js_deleteCartItem", "button.js_deleteCartItem", "a:has-text('削除')"],
+    "proceed": [
+      "a:has-text('購入手続きへ')",
+      "button:has-text('購入手続きへ')",
+      "a[href*='order/entry']",
+      "#js_proceedToOrder"
+    ]
+  },
+  "checkout": {
+    "cvv": ["input[name='securityCode']", "#securityCode", "input[name='cvv']"],
+    "next": ["button:has-text('次へ進む')", "input[value*='次へ']", "#js_nextBtn"],
+    "confirm": ["button:has-text('注文を確定する')", "input[value*='注文を確定']", "#js_orderConfirm"],
+    "done": ["ご注文完了", ".orderComplete", "#js_orderComplete"],
+    "3ds_frame": ["iframe[name*='3ds']", "#challengeFrame"]
+  },
+  "blocked": ["アクセスが制限", "IPアドレスからのアクセス", "Access Denied", "403 Forbidden"]
+}
