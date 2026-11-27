@@ -21,6 +21,15 @@ AUTO BUY — app desktop tự động hoá mua hàng trên yodobashi.com.
 | Settings | Webhook Discord, timeout, chu kỳ monitor, chờ 3-D Secure, chạy ẩn Chrome |
 | Hướng dẫn | Hướng dẫn sử dụng trong app |
 
+## Cập nhật lên GitHub
+
+Mọi thay đổi phải được đẩy lên <https://github.com/vzetiZero/AUTOBUY.git>.
+
+```powershell
+push.bat                       # hỏi mô tả thay đổi rồi commit + push
+push.bat "sua loi proxy"       # commit + push với mô tả cho sẵn
+```
+
 ## Cài đặt
 
 ```powershell
